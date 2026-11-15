@@ -18,7 +18,7 @@
 | 🧠 **Smarter `chatgpt-think`** | Discovers the reasoning models your account can actually use, then falls back safely |
 | 🐬 **DeepSeek hardened** | Handles the new nested chat-session response shape and keeps thinking out of `content` |
 | 📦 **Native installers** | `.deb`, `.exe`, and `.dmg` packages, plus local cross-build tooling |
-| 🛠️ **Warp helper renamed** | `tfg-x-wrap` → `tfg-x-warp` (with a packaged Python build) |
+| 🛠️ **Warp helper renamed** | `tfg-x-wrap` → `tfg-x-warp` (with a PyInstaller build spec) |
 | 📝 **Docs refreshed** | Provider count corrected to 13, installer instructions added, `tfg` alias documented |
 
 ## 🤖 Copilot: the new `copilot.com` app
