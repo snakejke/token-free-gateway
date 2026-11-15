@@ -8,6 +8,11 @@ export interface GatewayConfig {
 	cdpUrl: string;
 	/** Per-request timeout in seconds for the /v1/chat/completions route. */
 	requestTimeoutSec: number;
+	/**
+	 * Preferred backend slugs for the `chatgpt-think` model (comma-separated,
+	 * tried in order). Empty → auto-discover a think-able model from the account.
+	 */
+	chatgptThinkModel: string;
 }
 
 interface ConfigFile {
@@ -15,6 +20,7 @@ interface ConfigFile {
 	apiKey?: string;
 	cdpUrl?: string;
 	requestTimeoutSec?: number;
+	chatgptThinkModel?: string;
 }
 
 const DEFAULTS: Required<ConfigFile> = {
@@ -22,6 +28,7 @@ const DEFAULTS: Required<ConfigFile> = {
 	apiKey: "",
 	cdpUrl: "http://127.0.0.1:9222",
 	requestTimeoutSec: 300,
+	chatgptThinkModel: "",
 };
 
 export const CONFIG_FILE_PATH = join(homedir(), ".token-free-gateway", "config.json");
@@ -91,5 +98,7 @@ export function loadConfig(): GatewayConfig {
 				String(file.requestTimeoutSec ?? DEFAULTS.requestTimeoutSec),
 			10,
 		),
+		chatgptThinkModel:
+			process.env.TFG_CHATGPT_THINK_MODEL ?? file.chatgptThinkModel ?? DEFAULTS.chatgptThinkModel,
 	};
 }

@@ -2,7 +2,7 @@
 
 **[中文文档](README_zh-CN.md)**
 
-Use ChatGPT, Claude, Gemini, DeepSeek, and 10 more AI models — **completely free, no API keys required**. Just log in via browser.
+Use ChatGPT, Claude, Gemini, DeepSeek, and 9 more AI models — **completely free, no API keys required**. Just log in via browser.
 
 Token-Free Gateway is a lightweight OpenAI-compatible API server that turns web-based AI sessions into a standard `/v1/chat/completions` endpoint with full **Tools / Function Calling** support. Point any OpenAI SDK client at it and it just works.
 
@@ -19,8 +19,9 @@ DeepSeek collapsed its web models into a single model whose reasoning is rendere
 | ➕ **Merged model** | `deepseek` is now the only DeepSeek model id; the legacy `deepseek-chat` / `deepseek-reasoner` ids still resolve to the same provider |
 | 🙈 **Thinking span hidden** | Reasoning never leaks into `content` — the new fragment protocol (`THINK` / `RESPONSE` fragments, `response/fragments/-1/content` deltas, bare `{"v":…}` deltas, `response/thinking_content`) is routed to `reasoning_content` / `reasoning` / `thinking` |
 | 🧠 **Reasoning-first streaming** | `deepseek` streams like a reasoning model: `reasoning_content` is emitted **before** the answer |
+| 🧩 **Session compatibility** | Chat-session creation now reads the nested `biz_data.chat_session` shape used by the current DeepSeek API, while still accepting the older flat shape |
 | 🧪 **Test coverage** | The stream parser is unit-tested against a verbatim capture of the real DeepSeek stream |
-| 🛠️ **Tooling** | `tfg-x-wrap` registers `deepseek` by default and the README model table was updated |
+| 🛠️ **Tooling** | `tfg-x-warp` registers `deepseek` by default and the README model table was updated |
 
 ### 🔄 Provider Changes
 
@@ -32,7 +33,7 @@ DeepSeek collapsed its web models into a single model whose reasoning is rendere
 | ➖ **Removed: Doubao** | Replaced by Dola (www.dola.com) |
 | 🔗 **Kimi URL change** | Login domain moved from `www.kimi.com` to `kimi.ai` |
 
-The gateway now supports **14 providers**: Claude, ChatGPT, DeepSeek, Dola, Gemini, GLM, GLM Intl, Copilot, Kimi, Perplexity, Qwen, Qwen CN, Xiaomi MiMo.
+The gateway now supports **13 providers**: Claude, ChatGPT, DeepSeek, Dola, Gemini, GLM, GLM Intl, Copilot, Kimi, Perplexity, Qwen, Qwen CN, Xiaomi MiMo.
 
 ### 🧠 Reasoning / Thinking Model Support (OpenAI-compatible)
 
@@ -47,6 +48,7 @@ The gateway now supports **14 providers**: Claude, ChatGPT, DeepSeek, Dola, Gemi
 - Model → provider lookup is now **case-insensitive** with exact matching, keeping Qwen CN (`-cn`) and Qwen Intl (`-intl`) variants distinct.
 - **Backward-compatible legacy aliases**: old model IDs without provider suffixes still resolve, e.g. `qwen3.7`, `qwen3.8-max`, `gpt-5`, `gpt-4o`, `gpt-5.6-sol/terra/luna`, plus `deepseek-chat` / `deepseek-reasoner` (merged into `deepseek`).
 - **Flexible Claude matching**: any model ID starting with `claude-` routes to the Claude provider, so you can use the exact model ID your account supports.
+- **`chatgpt-think` uses real reasoning models**: the gateway asks `chatgpt.com/backend-api/models` which models your account can use, picks the best think-able slug (override the preference with `TFG_CHATGPT_THINK_MODEL`, e.g. `o3,o1,gpt-5`), and transparently falls back to `auto` + thinking flags when the plan rejects it.
 
 ### 🔍 New Claude Model Discovery Endpoint
 
@@ -91,7 +93,7 @@ The DOM input layer was reworked to fix a common failure mode where text appeare
 
 ## What You Get
 
-- **One endpoint, 14 providers** — Claude, ChatGPT, DeepSeek, Dola, Gemini, GLM, GLM Intl, Copilot, Kimi, Perplexity, Qwen, Qwen CN, Xiaomi MiMo
+- **One endpoint, 13 providers** — Claude, ChatGPT, DeepSeek, Dola, Gemini, GLM, GLM Intl, Copilot, Kimi, Perplexity, Qwen, Qwen CN, Xiaomi MiMo
 - **100% OpenAI-compatible** — `/v1/chat/completions`, `/v1/models`, streaming, tool_calls — zero client-side changes
 - **Full Function Calling** — tools are injected as prompts, responses are parsed back into standard `tool_calls`
 - **Single binary, batteries included** — `playwright-core` is bundled; the **only** external dependency is Chrome
@@ -114,14 +116,14 @@ That's it. `playwright-core` is bundled in the binary; no `playwright install`, 
 | ------- | ----------- | ------- |
 | **Chrome / Chromium** | **Required** — browser automation for all providers | [google.com/chrome](https://www.google.com/chrome/) or your OS package manager |
 | **Bun** | Only when building from source / developing (`bun install` / `bun run build`); **not** needed for the prebuilt binary or npm install | `curl -fsSL https://bun.sh/install \| bash` |
-| **cloudflared** | Only for `tfg-x-wrap` — Cloudflare quick tunnel | `brew install cloudflared` (macOS) / `sudo apt install cloudflared` (Debian/Ubuntu) or grab a binary from [GitHub Releases](https://github.com/cloudflare/cloudflared/releases) |
-| **Python 3** | Only for `tfg-x-wrap` (standard library is enough, no venv needed) | Preinstalled on most systems |
-| **python secretstorage** | Only for `tfg-x-wrap` — reads/writes Warp's OS keyring | `pip3 install --user --break-system-packages secretstorage` |
-| **Secret Service keyring daemon** | Only for `tfg-x-wrap` on Linux (e.g. `gnome-keyring` / `kwallet`; preinstalled on most desktop distros) | `sudo apt install gnome-keyring` |
+| **cloudflared** | Only for `tfg-x-warp` — Cloudflare quick tunnel | `brew install cloudflared` (macOS) / `sudo apt install cloudflared` (Debian/Ubuntu) or grab a binary from [GitHub Releases](https://github.com/cloudflare/cloudflared/releases) |
+| **Python 3** | Only for `tfg-x-warp` (standard library is enough, no venv needed) | Preinstalled on most systems |
+| **python secretstorage** | Only for `tfg-x-warp` — reads/writes Warp's OS keyring | `pip3 install --user --break-system-packages secretstorage` |
+| **Secret Service keyring daemon** | Only for `tfg-x-warp` on Linux (e.g. `gnome-keyring` / `kwallet`; preinstalled on most desktop distros) | `sudo apt install gnome-keyring` |
 
 > **Notes:**
 > - With `npm install -g token-free-gateway` or a prebuilt binary, **Chrome is the only external dependency**; `playwright-core` is bundled and no Node.js runtime is needed.
-> - `cloudflared`, Python 3, and `secretstorage` are only needed for the **Warp terminal integration** (`tfg-x-wrap`); skip them if you only use the gateway itself.
+> - `cloudflared`, Python 3, and `secretstorage` are only needed for the **Warp terminal integration** (`tfg-x-warp`); skip them if you only use the gateway itself.
 > - Dev tools (Biome, TypeScript) are fetched automatically via `bunx` — no separate installation required.
 
 ---
@@ -145,6 +147,14 @@ tar xzf token-free-gateway-<platform>.tar.gz
 chmod +x token-free-gateway
 ```
 
+**Native installer** — also from [GitHub Releases](../../releases):
+
+| Platform | File | Install |
+| -------- | ---- | ------- |
+| Debian / Ubuntu | `token-free-gateway_<version>_amd64.deb` (or `_arm64.deb`) | `sudo apt install ./token-free-gateway_<version>_amd64.deb` |
+| macOS (Intel / Apple Silicon) | `token-free-gateway-<version>-darwin-<arch>.dmg` | Open the `.dmg`, then copy `token-free-gateway` and `tfg` to `/usr/local/bin` |
+| Windows x64 | `token-free-gateway-<version>-windows-x64-setup.exe` | Run the setup wizard |
+
 **From source:** (recommended)
 
 ```bash
@@ -152,6 +162,10 @@ git clone https://github.com/andeya/token-free-gateway.git && cd token-free-gate
 bun install
 bun run build    # → ./token-free-gateway
 ```
+
+> The native installers (`.deb` / `.exe` / `.dmg`) and the npm package expose
+> both `token-free-gateway` and the short alias `tfg`; the examples below use
+> the long form.
 
 ### Step 2 — Authorize providers
 
@@ -161,7 +175,7 @@ Run the authorization wizard. Chrome will **start automatically** if it is not a
 token-free-gateway webauth
 ```
 
-Chrome opens with login pages for all 14 providers. Log in to the ones you want, then press **Enter** in the terminal. Select which providers to authorize — credentials are saved to `~/.token-free-gateway/auth-profiles.json`.
+Chrome opens with login pages for all 13 providers. Log in to the ones you want, then press **Enter** in the terminal. Select which providers to authorize — credentials are saved to `~/.token-free-gateway/auth-profiles.json`.
 
 > **DeepSeek:** keep the DeepSeek chat page open while running `webauth` — the wizard captures the bearer token from the live session.
 >
@@ -241,11 +255,11 @@ curl http://localhost:3456/v1/chat/completions \
 | Claude      | `claude-*`      | Session cookie        | CDP (browser fetch)       |
 | ChatGPT     | `chatgpt-*`     | Access token + cookie | CDP (browser fetch)       |
 | DeepSeek    | `deepseek` (legacy `deepseek-chat`, `deepseek-reasoner`) | Bearer token + cookie | CDP (browser fetch + PoW) |
-| Doubao → **Dola** | `dola-*`        | Session cookie        | CDP (browser fetch)       |
+| Dola        | `dola-*`        | Session cookie        | CDP (browser fetch)       |
 | Gemini      | `gemini-*`      | Google SID cookie     | CDP (browser fetch)       |
 | GLM (智谱)  | `glm-*`         | Refresh token cookie  | CDP (browser fetch)       |
 | GLM Intl    | `glm-intl-*`    | Session cookie        | CDP (browser fetch)       |
-| Grok → **Copilot** | `copilot-*`     | Session cookie        | CDP (browser fetch)       |
+| Copilot     | `copilot-*`     | Session cookie        | CDP (browser fetch)       |
 | Kimi        | `kimi-*`        | Access token          | CDP (browser fetch)       |
 | Perplexity  | `perplexity-*`  | Next-auth cookie      | CDP (browser fetch)       |
 | Qwen        | `qwen-*`        | Session cookie        | CDP (browser fetch)       |
@@ -404,12 +418,59 @@ bun run test        # Unit tests
 bun run check       # Biome lint + format check
 bun run lint:fix    # Auto-fix all issues
 bun run typecheck   # TypeScript check
-bun run build       # Compile standalone binary
+bun run build       # Compile standalone binary (this host only)
+bun run build:all   # Cross-build all 5 targets → dist/ (verify + package)
+bun run build:win   # Cross-build Windows x64 → dist/
+bun run build:mac   # Cross-build macOS (x64 + arm64) → dist/
+bun run build:linux # Cross-build Linux (x64 + arm64) → dist/
 bun run bump        # Show current version
 bun run bump:patch  # Bump patch version (x.y.Z) and sync all package.json files
 bun run bump:minor  # Bump minor version (x.Y.0) and sync all package.json files
 bun run bump:major  # Bump major version (X.0.0) and sync all package.json files
 ```
+
+### Local Cross-Platform Build
+
+Build, verify, and package every release binary locally — no CI required — so
+the artifacts can be inspected before publishing:
+
+```bash
+bun run build:all           # all 5 targets: linux-x64/arm64, darwin-x64/arm64, win32-x64
+bun run build:win           # Windows x64 → .exe installer
+bun run build:mac           # macOS x64 + arm64 → .dmg images
+bun run build:linux         # Linux x64 + arm64 → .deb packages
+bun scripts/build.ts mac    # macOS only (aliases: all, linux, mac, win)
+bun scripts/build.ts --help # targets, options, output layout
+```
+
+Every run performs, in order:
+
+1. **Preflight** — fails fast if `playwright-core` is missing or its Bun
+   WebSocket patch isn't applied (the usual cause of a "built but broken" binary),
+   and checks the installer tool for each selected OS;
+2. **Compile** — each selected target via `bun build --compile --target=bun-*`
+   with the exact flags used by the release workflow;
+3. **Verify** — size floor + executable header check (ELF / Mach-O / PE);
+4. **Smoke test** — on the target matching this host: `--version`, `--help`,
+   and a real `serve` boot answered with an HTTP probe (dependency problems
+   surface here);
+5. **Package** — release-style `dist/token-free-gateway-<platform>-v<ver>.tar.gz`
+   plus platform installers:
+   - Linux: `dist/token-free-gateway_<ver>_<arch>.deb` (`dpkg-deb`)
+   - Windows: `dist/token-free-gateway-<ver>-windows-x64-setup.exe` (NSIS)
+   - macOS: `dist/token-free-gateway-<ver>-darwin-<arch>.dmg` (`genisoimage`)
+6. **Checksums** — `dist/checksums-sha256.txt` covering archives and installers.
+
+Installer tooling: `dpkg-deb` (Debian/Ubuntu/Kali: `sudo apt install dpkg`),
+`makensis` (Debian/Ubuntu/Kali: `sudo apt install nsis`; macOS:
+`brew install makensis`), and `genisoimage` (Debian/Ubuntu/Kali:
+`sudo apt install genisoimage`). Pass `--no-installers` to produce only
+`.tar.gz` archives.
+
+Foreign binaries (e.g. Windows/macOS builds made from Linux) cannot be executed
+on the build host — install the artifact in that OS (VM/container) for an
+end-to-end test. Packaging uses the system `tar` (preinstalled on Linux, macOS,
+and Windows 10 1803+).
 
 ---
 
@@ -424,6 +485,7 @@ bun run bump:major  # Bump major version (X.0.0) and sync all package.json files
 | Chrome port 9222 already in use     | Stop conflicting process: `lsof -i:9222` / `netstat -ano \| findstr 9222`   |
 | DeepSeek auth fails                 | Keep DeepSeek chat page open during `webauth`                               |
 | Daemon not starting                 | Check logs: `~/.token-free-gateway/gateway.log`                             |
+| exe dies at startup: `Cannot find module .../playwright-core/package.json` | Run `bun install` (postinstall patches playwright-core), then rebuild — old binaries bake in the build host's paths |
 | Request hangs / 504 timeout         | Increase `requestTimeoutSec` or check upstream session health               |
 | `/health` returns `session_expired` | Provider session expired — run `token-free-gateway webauth` to re-authorize |
 

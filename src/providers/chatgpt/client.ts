@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Page } from "playwright-core";
 import { pasteText } from "../../browser/dom-input.ts";
 import { BrowserManager } from "../../browser/manager.ts";
+import { loadConfig } from "../../config.ts";
 import { BaseApiClient } from "../factory/base-api-client.ts";
 import type { ApiClientConfig, NormalizedSendParams } from "../factory/types.ts";
 import { parseCookieHeader } from "../shared/cookie-parser.ts";
@@ -12,8 +13,18 @@ import type { StreamResult } from "../types.ts";
 import { withTimeout } from "../types.ts";
 import type { ChatGPTWebAuth } from "./auth.ts";
 import { parseChatGPTStream } from "./stream.ts";
+import {
+	parseThinkCandidates,
+	pickThinkModelSlug,
+	resolveBaseBackendModel,
+} from "./think-model.ts";
 
 const SEND_TIMEOUT_MS = 120_000;
+const MODEL_DISCOVERY_TIMEOUT_MS = 10_000;
+/** How long a successful /backend-api/models result is cached. */
+const THINK_MODEL_CACHE_OK_MS = 10 * 60_000;
+/** How long a failed discovery is cached before it is retried. */
+const THINK_MODEL_CACHE_MISS_MS = 60_000;
 
 export class ChatGPTWebClient extends BaseApiClient<ChatGPTWebAuth> {
 	readonly providerId = "chatgpt-web";
@@ -33,6 +44,8 @@ export class ChatGPTWebClient extends BaseApiClient<ChatGPTWebAuth> {
 	private cookie: string;
 	private conversationId: string | undefined;
 	private parentMessageId: string | undefined;
+	/** Cached /backend-api/models slugs (null = discovery failed). */
+	private modelSlugsCache: { slugs: string[] | null; expiresAt: number } | null = null;
 
 	constructor(auth: ChatGPTWebAuth) {
 		super(auth);
@@ -84,22 +97,130 @@ export class ChatGPTWebClient extends BaseApiClient<ChatGPTWebAuth> {
 		await new Promise((r) => setTimeout(r, 2000));
 	}
 
-	private resolveBackendModel(model: string): string {
-		const low = model.toLowerCase().trim();
-		// Normalize prefixed form "chatgpt-web/chatgpt-think" -> "chatgpt-think"
-		const base = low.includes("/") ? (low.split("/").pop() ?? low) : low;
-		// New canonical models
-		if (base === "chatgpt-auto") return "auto";
-		// "Think" requests a reasoning *experience* on the account's default model.
-		// Sending the literal model slug "o1" is rejected by the backend for many
-		// plans (free tier returns `usage_limit` → empty/null output). Keeping the
-		// backend model as "auto" (+ thinking_enabled/reasoning_effort below) is what
-		// the ChatGPT web UI does and returns real assistant content.
-		if (base === "chatgpt-think") return "auto";
-		// Legacy aliases (backward compat)
-		if (["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5", "gpt-4o", "gpt-4"].includes(base))
-			return "auto";
-		return model;
+	/**
+	 * Fetch the model slugs this account can use from
+	 * `chatgpt.com/backend-api/models` (cached: 10 min on success,
+	 * 60 s on failure). Returns null when discovery fails so callers
+	 * can fall back to "auto".
+	 */
+	private async discoverBackendModels(page: Page): Promise<string[] | null> {
+		if (this.modelSlugsCache && Date.now() < this.modelSlugsCache.expiresAt) {
+			return this.modelSlugsCache.slugs;
+		}
+		let slugs: string[] | null = null;
+		let failStatus = 0;
+		try {
+			const res = (await withTimeout(
+				page.evaluate(async () => {
+					const fetchModels = (token: string) =>
+						fetch("https://chatgpt.com/backend-api/models", {
+							headers: {
+								Accept: "application/json",
+								...(token ? { Authorization: `Bearer ${token}` } : {}),
+							},
+							credentials: "include",
+						});
+					try {
+						// Use a fresh session token (same pattern as the conversation
+						// POST): a stale stored Bearer is rejected with a hard 401,
+						// while cookies alone are accepted.
+						let token = "";
+						try {
+							const s = await fetch("https://chatgpt.com/api/auth/session", {
+								credentials: "include",
+							});
+							if (s.ok) {
+								const session = (await s.json()) as { accessToken?: string };
+								token = session?.accessToken ?? "";
+							}
+						} catch {
+							/* fall through to cookie-only */
+						}
+						let r = await fetchModels(token);
+						if ((r.status === 401 || r.status === 403) && token) {
+							r = await fetchModels(""); // retry cookie-only
+						}
+						if (!r.ok) return { ok: false as const, status: r.status };
+						const data = (await r.json()) as { models?: unknown; data?: unknown };
+						const raw = Array.isArray(data?.models)
+							? data.models
+							: Array.isArray(data?.data)
+								? data.data
+								: [];
+						const found = raw
+							.map((m: unknown) =>
+								typeof m === "string"
+									? m
+									: typeof m === "object" && m !== null
+										? ((m as { slug?: unknown }).slug ?? (m as { id?: unknown }).id)
+										: undefined,
+							)
+							.filter((s): s is string => typeof s === "string" && !!s.trim());
+						return { ok: true as const, slugs: found };
+					} catch {
+						return { ok: false as const, status: 0 };
+					}
+				}),
+				MODEL_DISCOVERY_TIMEOUT_MS,
+				"ChatGPT model discovery",
+			)) as { ok: true; slugs: string[] } | { ok: false; status: number };
+			if (res.ok) {
+				slugs = res.slugs;
+			} else {
+				failStatus = res.status;
+			}
+		} catch (err) {
+			failStatus = 0;
+			console.warn(
+				`[ChatGPT Web] Model discovery error: ${err instanceof Error ? err.message : String(err)}`,
+			);
+		}
+		this.modelSlugsCache = {
+			slugs,
+			expiresAt: Date.now() + (slugs ? THINK_MODEL_CACHE_OK_MS : THINK_MODEL_CACHE_MISS_MS),
+		};
+		if (!slugs) {
+			console.warn(
+				`[ChatGPT Web] Model discovery failed (status ${failStatus}); think model will use "auto"`,
+			);
+		}
+		return slugs;
+	}
+
+	/**
+	 * Resolve the backend model slug for `chatgpt-think`.
+	 *
+	 * Order: configured candidates (`TFG_CHATGPT_THINK_MODEL` /
+	 * `chatgptThinkModel` in config.json) → the best think-able model the
+	 * account actually has (discovered above) → null, meaning the caller
+	 * sends "auto" + thinking flags (what the ChatGPT web UI does, and the
+	 * only thing free-tier plans reliably accept).
+	 */
+	private async resolveThinkBackendModel(page: Page): Promise<string | null> {
+		const configured = parseThinkCandidates(loadConfig().chatgptThinkModel);
+		const slugs = await this.discoverBackendModels(page);
+		if (slugs) {
+			const picked = pickThinkModelSlug(slugs, configured.length > 0 ? configured : undefined);
+			if (!picked && configured.length > 0) {
+				console.warn(
+					`[ChatGPT Web] Configured think model(s) [${configured.join(", ")}] not available on this account; using "auto"`,
+				);
+			}
+			return picked;
+		}
+		// Discovery unavailable: trust an explicit configuration, else "auto".
+		return configured[0] ?? null;
+	}
+
+	/**
+	 * Whether a failed/empty response for a dedicated think model slug
+	 * should be retried with "auto". Restricted plans reject reasoning
+	 * slugs with `usage_limit` → empty/null output (see resolveThinkBackendModel).
+	 */
+	private shouldFallbackToAuto(result: EvalResult & { sentinelError?: string }): boolean {
+		// Auth problems are not model problems — do not double the request.
+		if (!result.ok) return result.status !== 401;
+		return result.data.includes("usage_limit") || !result.data.includes('"parts"');
 	}
 
 	protected async callApi(page: Page, params: NormalizedSendParams): Promise<EvalResult> {
@@ -107,7 +228,11 @@ export class ChatGPTWebClient extends BaseApiClient<ChatGPTWebAuth> {
 		const parentId = this.parentMessageId ?? randomUUID();
 		const messageId = randomUUID();
 		const isThinkModel = params.model.toLowerCase().includes("think");
-		const backendModel = this.resolveBackendModel(params.model);
+		const baseModel = resolveBaseBackendModel(params.model);
+		// `chatgpt-think` switches to a real reasoning model when the account
+		// has one; otherwise it degrades to "auto" + thinking flags below.
+		const thinkSlug = isThinkModel ? await this.resolveThinkBackendModel(page) : null;
+		const backendModel = thinkSlug ?? baseModel;
 		console.log(
 			`[ChatGPT Web] Sending message, Conversation ID: ${convId}, Model: ${params.model} -> backend: ${backendModel}${isThinkModel ? " (think)" : ""}`,
 		);
@@ -134,16 +259,38 @@ export class ChatGPTWebClient extends BaseApiClient<ChatGPTWebAuth> {
 			force_use_sse: true,
 		};
 
-		// Enable reasoning hints for chatgpt-think. The reasoning *experience* is
-		// requested via these flags (the backend model stays "auto" — see
-		// resolveBackendModel). Do NOT set force_paragen / force_paragen_model_slug:
-		// the backend rejects those fields with a 500 ("Something went wrong").
+		// Enable reasoning hints for chatgpt-think. When a dedicated think-able
+		// model slug was resolved above it is sent as `model`; the flags below
+		// keep the reasoning experience working for the "auto" fallback too
+		// (this is what the ChatGPT web UI does). Do NOT set force_paragen /
+		// force_paragen_model_slug: the backend rejects those fields with a
+		// 500 ("Something went wrong").
 		if (isThinkModel) {
 			(body as Record<string, unknown>).reasoning_effort = "medium";
 			(body as Record<string, unknown>).thinking_enabled = true;
 		}
 		const pageUrl = page.url();
 
+		// Post the conversation; if a dedicated think model is rejected or
+		// returns empty output (e.g. free-tier `usage_limit`), retry once
+		// with "auto" so the request still succeeds.
+		let result = await this.postConversation(page, body, pageUrl);
+		if (isThinkModel && backendModel !== "auto" && this.shouldFallbackToAuto(result)) {
+			console.warn(
+				`[ChatGPT Web] Think model "${backendModel}" unavailable (${result.ok ? "empty output" : `HTTP ${result.status}`}), retrying with "auto"`,
+			);
+			body.model = "auto";
+			result = await this.postConversation(page, body, pageUrl);
+		}
+		return result;
+	}
+
+	/** POST /backend-api/conversation inside the browser page (with sentinel warmup). */
+	private async postConversation(
+		page: Page,
+		body: Record<string, unknown>,
+		pageUrl: string,
+	): Promise<EvalResult & { sentinelError?: string }> {
 		return (await withTimeout(
 			page.evaluate(
 				async ({ body: reqBody, pageUrl: refUrl }) => {

@@ -50,7 +50,9 @@ interface DeepSeekPowResponse {
 }
 
 interface DeepSeekChatSessionResponse {
-	data?: { biz_data?: DeepSeekChatSession };
+	data?: {
+		biz_data?: DeepSeekChatSession & { chat_session?: DeepSeekChatSession };
+	};
 }
 
 type BrowserEvalResult = { ok: true; data: unknown } | { ok: false; status: number; error: string };
@@ -280,11 +282,20 @@ export class DeepSeekWebClient extends BaseApiClient<DeepSeekWebCredentials> {
 		if (!evalResult.ok)
 			throw new Error(`Failed to create chat session: ${evalResult.status} ${evalResult.error}`);
 		const data = evalResult.data as DeepSeekChatSessionResponse;
-		const sessionId = data.data?.biz_data?.id || data.data?.biz_data?.chat_session_id || "";
+		// Current DeepSeek nests the session under `biz_data.chat_session`;
+		// older responses exposed it directly on `biz_data`.
+		const bizData = data.data?.biz_data;
+		const session = bizData?.chat_session ?? bizData;
+		const sessionId = session?.id || session?.chat_session_id || "";
+		if (!sessionId) {
+			throw new Error(
+				`DeepSeek createChatSession returned no session id: ${JSON.stringify(data).slice(0, 500)}`,
+			);
+		}
 		return {
-			biz_id: data.data?.biz_data?.biz_id || "",
-			title: data.data?.biz_data?.title || "",
-			...data.data?.biz_data,
+			...session,
+			biz_id: bizData?.biz_id || "",
+			title: session?.title || "",
 			chat_session_id: sessionId,
 		};
 	}

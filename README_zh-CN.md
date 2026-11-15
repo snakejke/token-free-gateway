@@ -2,7 +2,7 @@
 
 **[English](README.md)**
 
-免费使用 ChatGPT、Claude、Gemini、DeepSeek 等 14 个主流 AI 模型 —— **无需 API Key，只需浏览器登录**。
+免费使用 ChatGPT、Claude、Gemini、DeepSeek 等 13 个主流 AI 模型 —— **无需 API Key，只需浏览器登录**。
 
 Token-Free Gateway 是一个轻量级 OpenAI 兼容 API 网关，将网页端 AI 会话转化为标准的 `/v1/chat/completions` 接口，完整支持 **Tools / Function Calling** 协议。任何 OpenAI SDK 客户端均可直接接入，无需任何修改。
 
@@ -19,8 +19,9 @@ DeepSeek 已将网页端模型合并为一个模型，思考过程以可折叠�
 | ➕ **模型合并** | `deepseek` 成为唯一模型 ID；旧 ID `deepseek-chat` / `deepseek-reasoner` 仍可解析到同一 provider |
 | 🙈 **隐藏 thinking span** | 推理内容不再混入 `content`：新的片段协议（`THINK` / `RESPONSE` 片段、`response/fragments/-1/content` 增量、裸 `{"v":…}` 增量、`response/thinking_content`）统一归入 `reasoning_content` / `reasoning` / `thinking` |
 | 🧠 **推理优先流式输出** | `deepseek` 按推理模型处理：`reasoning_content` 先于正文输出 |
+| 🧩 **会话兼容性** | 创建聊天会话时兼容当前 DeepSeek API 的嵌套 `biz_data.chat_session` 结构，同时继续支持旧的扁平结构 |
 | 🧪 **测试覆盖** | 解析器以真实 DeepSeek 流的原始抓包作为测试用例 |
-| 🛠️ **工具链** | `tfg-x-wrap` 默认注册 `deepseek`，README 模型表同步更新 |
+| 🛠️ **工具链** | `tfg-x-warp` 默认注册 `deepseek`，README 模型表同步更新 |
 
 ### 🔄 Provider 变更
 
@@ -32,7 +33,7 @@ DeepSeek 已将网页端模型合并为一个模型，思考过程以可折叠�
 | ➖ **移除：豆包** | 由 Dola（www.dola.com）取代 |
 | 🔗 **Kimi 域名变更** | 登录域名由 `www.kimi.com` 迁移至 `kimi.ai` |
 
-网关现支持 **14 个平台**：Claude、ChatGPT、DeepSeek、Dola、Gemini、智谱 GLM、GLM 国际版、Copilot、Kimi、Perplexity、千问国际版、千问国内版、小米 MiMo。
+网关现支持 **13 个平台**：Claude、ChatGPT、DeepSeek、Dola、Gemini、智谱 GLM、GLM 国际版、Copilot、Kimi、Perplexity、千问国际版、千问国内版、小米 MiMo。
 
 ### 🧠 推理 / 思考模型支持（OpenAI 兼容）
 
@@ -47,6 +48,7 @@ DeepSeek 已将网页端模型合并为一个模型，思考过程以可折叠�
 - 模型 → provider 匹配改为**大小写不敏感**的精确匹配，同时保持千问国内版（`-cn`）与国际版（`-intl`）的区分。
 - **向后兼容的旧模型 ID 别名**：不带平台后缀的旧 ID 仍可解析，如 `qwen3.7`、`qwen3.8-max`、`gpt-5`、`gpt-4o`、`gpt-5.6-sol/terra/luna`，以及 `deepseek-chat` / `deepseek-reasoner`（已合并为 `deepseek`）。
 - **Claude 灵活匹配**：任何以 `claude-` 开头的模型 ID 均路由到 Claude provider，可直接使用你账号支持的精确模型 ID。
+- **`chatgpt-think` 使用真实推理模型**：网关会请求 `chatgpt.com/backend-api/models` 查询账号可用的模型，挑选最合适的可思考 slug（可用 `TFG_CHATGPT_THINK_MODEL` 覆盖偏好，如 `o3,o1,gpt-5`），当套餐拒绝时透明回退到 `auto` + thinking 标志。
 
 ### 🔍 新增 Claude 模型发现接口
 
@@ -78,9 +80,9 @@ DOM 输入层经过重构，修复了一个常见问题：文本已出现在输�
 
 基础 DOM 客户端的 `pollForStableText` 现在接受可选的 `isAcceptableText` 谓词，provider 可借此拒绝中间态/不完整响应（如"思考中…"占位文本），持续轮询直到文本真正可接受且稳定。
 
-### 🌐 新增：`tfg-x-wrap` —— 一条命令接入 Warp 终端
+### 🌐 新增：`tfg-x-warp` —— 一条命令接入 Warp 终端
 
-新增独立辅助脚本（`tfg-x-wrap`，Python 3），一条命令即可让本地网关供 **Warp 终端的 AI 功能**使用：
+新增独立辅助脚本（`tfg-x-warp`，Python 3），一条命令即可让本地网关供 **Warp 终端的 AI 功能**使用：
 
 - **启动 Cloudflare 快速隧道**（`cloudflared`），将本地网关暴露为公网 HTTPS 地址 —— 无需 Cloudflare 账号或 DNS 配置。
 - **自动引导网关**：若本地 API 不可达，自动以调试模式启动 Chrome（`token-free-gateway chrome start`）、执行 `webauth` 授权流程并启动网关守护进程。
@@ -90,16 +92,16 @@ DOM 输入层经过重构，修复了一个常见问题：文本已出现在输�
 用法：
 
 ```bash
-tfg-x-wrap up                # 启动隧道并在 Warp 中注册端点（默认命令）
-tfg-x-wrap up --model copilot-smart --model dola-pro   # 注册指定模型
-tfg-x-wrap --models          # 列出本地 API 可用的模型 ID
-tfg-x-wrap status            # 查看隧道地址、进程状态和已注册端点
-tfg-x-wrap down              # 停止隧道
+tfg-x-warp up                # 启动隧道并在 Warp 中注册端点（默认命令）
+tfg-x-warp up --model copilot-quick --model dola-pro   # 注册指定模型
+tfg-x-warp --models          # 列出本地 API 可用的模型 ID
+tfg-x-warp status            # 查看隧道地址、进程状态和已注册端点
+tfg-x-warp down              # 停止隧道
 ```
 
 常用选项：`--port`（默认 3456）、`--api-key`、`--name`、`--schema`、`--no-v1`（存储不带 `/v1` 后缀的 base URL）、`--no-health-check`、`--foreground`（隧道附着于终端运行）以及 `--restart`（重启 Warp 以重新加载钥匙串 —— Warp 仅在启动时读取钥匙串）。
 
-> 依赖要求：`cloudflared` 在 `PATH` 中、Python 3 及 `secretstorage` 模块（`pip3 install --user --break-system-packages secretstorage`）、本地已安装网关。快速隧道地址每次重启都会变化 —— 重启或 `down` 之后需重新执行 `tfg-x-wrap up`。
+> 依赖要求：`cloudflared` 在 `PATH` 中、Python 3 及 `secretstorage` 模块（`pip3 install --user --break-system-packages secretstorage`）、本地已安装网关。快速隧道地址每次重启都会变化 —— 重启或 `down` 之后需重新执行 `tfg-x-warp up`。
 
 ---
 
@@ -114,7 +116,7 @@ tfg-x-wrap down              # 停止隧道
 
 ## 核心特性
 
-- **一个接口，14 个平台** — Claude、ChatGPT、DeepSeek、Dola、Gemini、智谱 GLM、GLM 国际版、Copilot、Kimi、Perplexity、千问国际版、千问国内版、小米 MiMo
+- **一个接口，13 个平台** — Claude、ChatGPT、DeepSeek、Dola、Gemini、智谱 GLM、GLM 国际版、Copilot、Kimi、Perplexity、千问国际版、千问国内版、小米 MiMo
 - **100% OpenAI 兼容** — `/v1/chat/completions`、`/v1/models`、流式输出、`tool_calls` —— 客户端零改造
 - **完整 Function Calling** — 将 tools 定义注入提示词，解析模型回复为标准 `tool_calls` 格式
 - **单文件即用** — `playwright-core` 已内置于二进制中；**唯一的外部依赖就是 Chrome**
@@ -137,14 +139,14 @@ tfg-x-wrap down              # 停止隧道
 | ------ | -------- | -------- |
 | **Chrome / Chromium** | **必须** — 所有 provider 的浏览器自动化 | [google.com/chrome](https://www.google.com/chrome/) 或系统包管理器 |
 | **Bun** | 从源码构建/开发时需要（`bun install` / `bun run build`）；使用预编译二进制或 npm 安装则**不需要** | `curl -fsSL https://bun.sh/install \| bash` |
-| **cloudflared** | 仅 `tfg-x-wrap` 需要 —— Cloudflare 快速隧道 | `brew install cloudflared`（macOS）/ `sudo apt install cloudflared`（Debian/Ubuntu）或从 [GitHub Releases](https://github.com/cloudflare/cloudflared/releases) 下载 |
-| **Python 3** | 仅 `tfg-x-wrap` 需要（标准库即可，无需 venv） | 系统自带或发行版包管理器 |
-| **python secretstorage** | 仅 `tfg-x-wrap` 需要 —— 读写 Warp 的 OS 钥匙串 | `pip3 install --user --break-system-packages secretstorage` |
-| **Secret Service 钥匙串服务** | 仅 Linux 上的 `tfg-x-wrap` 需要（如 `gnome-keyring` / `kwallet`，大多数桌面发行版已预装） | `sudo apt install gnome-keyring` |
+| **cloudflared** | 仅 `tfg-x-warp` 需要 —— Cloudflare 快速隧道 | `brew install cloudflared`（macOS）/ `sudo apt install cloudflared`（Debian/Ubuntu）或从 [GitHub Releases](https://github.com/cloudflare/cloudflared/releases) 下载 |
+| **Python 3** | 仅 `tfg-x-warp` 需要（标准库即可，无需 venv） | 系统自带或发行版包管理器 |
+| **python secretstorage** | 仅 `tfg-x-warp` 需要 —— 读写 Warp 的 OS 钥匙串 | `pip3 install --user --break-system-packages secretstorage` |
+| **Secret Service 钥匙串服务** | 仅 Linux 上的 `tfg-x-warp` 需要（如 `gnome-keyring` / `kwallet`，大多数桌面发行版已预装） | `sudo apt install gnome-keyring` |
 
 > **说明：**
 > - 使用 `npm install -g token-free-gateway` 或预编译二进制时，唯一的外部依赖就是 **Chrome**；`playwright-core` 已内置，无需 Node.js。
-> - `cloudflared`、Python 3 和 `secretstorage` 仅在使用 **Warp 终端集成**（`tfg-x-wrap`）时才需要；仅使用网关本体可全部跳过。
+> - `cloudflared`、Python 3 和 `secretstorage` 仅在使用 **Warp 终端集成**（`tfg-x-warp`）时才需要；仅使用网关本体可全部跳过。
 > - 开发者工具（Biome、TypeScript）通过 `bunx` 自动获取，无需单独安装。
 
 ---
@@ -168,6 +170,14 @@ tar xzf token-free-gateway-<platform>.tar.gz
 chmod +x token-free-gateway
 ```
 
+**原生安装包** —— 同样从 [GitHub Releases](../../releases) 获取：
+
+| 平台 | 文件 | 安装方式 |
+| ---- | ---- | -------- |
+| Debian / Ubuntu | `token-free-gateway_<version>_amd64.deb`（或 `_arm64.deb`） | `sudo apt install ./token-free-gateway_<version>_amd64.deb` |
+| macOS（Intel / Apple Silicon） | `token-free-gateway-<version>-darwin-<arch>.dmg` | 打开 `.dmg`，将 `token-free-gateway` 与 `tfg` 复制到 `/usr/local/bin` |
+| Windows x64 | `token-free-gateway-<version>-windows-x64-setup.exe` | 运行安装向导 |
+
 **从源码构建：**
 
 ```bash
@@ -175,6 +185,9 @@ git clone https://github.com/andeya/token-free-gateway.git && cd token-free-gate
 bun install
 bun run build    # → ./token-free-gateway
 ```
+
+> 原生安装包（`.deb` / `.exe` / `.dmg`）与 npm 包同时提供
+> `token-free-gateway` 和短别名 `tfg`；下文示例使用长命令。
 
 ### 第 2 步 — 授权平台
 
@@ -184,7 +197,7 @@ bun run build    # → ./token-free-gateway
 token-free-gateway webauth
 ```
 
-Chrome 会打开所有 14 个平台的登录页面。在浏览器中完成登录后，在终端按 **Enter** 继续，然后选择要授权的平台 —— 凭证保存在 `~/.token-free-gateway/auth-profiles.json`。
+Chrome 会打开所有 13 个平台的登录页面。在浏览器中完成登录后，在终端按 **Enter** 继续，然后选择要授权的平台 —— 凭证保存在 `~/.token-free-gateway/auth-profiles.json`。
 
 > **DeepSeek 特殊说明：** 运行 `webauth` 时需要保持 DeepSeek 聊天页面处于打开状态，向导会自动抓取 bearer token。
 >
@@ -264,11 +277,11 @@ curl http://localhost:3456/v1/chat/completions \
 | Claude     | `claude-*`     | Session cookie        | CDP（浏览器 fetch）       |
 | ChatGPT    | `chatgpt-*`    | Access token + cookie | CDP（浏览器 fetch）       |
 | DeepSeek   | `deepseek`（兼容旧 ID `deepseek-chat`、`deepseek-reasoner`） | Bearer token + cookie | CDP（浏览器 fetch + PoW） |
-| 豆包 → **Dola** | `dola-*`       | Session cookie        | CDP（浏览器 fetch）       |
+| Dola       | `dola-*`       | Session cookie        | CDP（浏览器 fetch）       |
 | Gemini     | `gemini-*`     | Google SID cookie     | CDP（浏览器 fetch）       |
 | 智谱 GLM   | `glm-*`        | Refresh token cookie  | CDP（浏览器 fetch）       |
 | GLM 国际版 | `glm-intl-*`   | Session cookie        | CDP（浏览器 fetch）       |
-| Grok → **Copilot** | `copilot-*`    | Session cookie        | CDP（浏览器 fetch）       |
+| Copilot    | `copilot-*`    | Session cookie        | CDP（浏览器 fetch）       |
 | Kimi       | `kimi-*`       | Access token          | CDP（浏览器 fetch）       |
 | Perplexity | `perplexity-*` | Next-auth cookie      | CDP（浏览器 fetch）       |
 | 千问国际版 | `qwen-*`       | Session cookie        | CDP（浏览器 fetch）       |
@@ -427,12 +440,45 @@ bun run test        # 单元测试
 bun run check       # Biome lint + 格式检查
 bun run lint:fix    # 自动修复所有问题
 bun run typecheck   # TypeScript 类型检查
-bun run build       # 编译独立二进制
+bun run build       # 编译独立二进制（仅当前主机）
+bun run build:all   # 交叉编译全部 5 个目标 → dist/（验证 + 打包）
+bun run build:win   # 交叉编译 Windows x64 → dist/
+bun run build:mac   # 交叉编译 macOS（x64 + arm64）→ dist/
+bun run build:linux # 交叉编译 Linux（x64 + arm64）→ dist/
 bun run bump        # 显示当前版本号
 bun run bump:patch  # 升级补丁版本（x.y.Z），同步所有 package.json
 bun run bump:minor  # 升级次版本（x.Y.0），同步所有 package.json
 bun run bump:major  # 升级主版本（X.0.0），同步所有 package.json
 ```
+
+### 本地跨平台构建
+
+无需 CI 即可在本地构建、验证并打包全部发布二进制，先检查产物再发布：
+
+```bash
+bun run build:all           # 全部 5 个目标：linux-x64/arm64、darwin-x64/arm64、win32-x64
+bun run build:win           # 仅 Windows x64 → .exe 安装包
+bun run build:mac           # 仅 macOS x64 + arm64 → .dmg 镜像
+bun run build:linux         # 仅 Linux x64 + arm64 → .deb 包
+bun scripts/build.ts mac    # 仅 macOS（别名：all、linux、mac、win）
+bun scripts/build.ts --help # 目标、选项、输出布局
+```
+
+每次运行依次执行：
+
+1. **预检** —— 若 `playwright-core` 缺失或其 Bun WebSocket 补丁未应用则立即失败（“构建成功但运行损坏”的常见原因），并检查所选操作系统的安装包工具；
+2. **编译** —— 用与发布流程完全相同的参数执行 `bun build --compile --target=bun-*`；
+3. **验证** —— 体积下限 + 可执行文件头检查（ELF / Mach-O / PE）；
+4. **冒烟测试** —— 仅对与当前主机匹配的目标：`--version`、`--help`，并真实启动 `serve` 后发 HTTP 探测（依赖问题会在此暴露）；
+5. **打包** —— 生成发布风格的 `dist/token-free-gateway-<platform>-v<ver>.tar.gz` 及平台安装包：
+   - Linux：`dist/token-free-gateway_<ver>_<arch>.deb`（`dpkg-deb`）
+   - Windows：`dist/token-free-gateway-<ver>-windows-x64-setup.exe`（NSIS）
+   - macOS：`dist/token-free-gateway-<ver>-darwin-<arch>.dmg`（`genisoimage`）
+6. **校验和** —— `dist/checksums-sha256.txt`（覆盖压缩包与安装包）。
+
+安装包工具：`dpkg-deb`（Debian/Ubuntu/Kali：`sudo apt install dpkg`）、`makensis`（Debian/Ubuntu/Kali：`sudo apt install nsis`；macOS：`brew install makensis`）、`genisoimage`（Debian/Ubuntu/Kali：`sudo apt install genisoimage`）。传 `--no-installers` 可只生成 `.tar.gz`。
+
+异构产物（如在 Linux 上交叉编译的 Windows/macOS 二进制）无法在构建机上执行——请在对应操作系统的虚拟机/容器中安装验证。打包依赖系统 `tar`（Linux、macOS 与 Windows 10 1803+ 自带）。
 
 ---
 
@@ -447,6 +493,7 @@ bun run bump:major  # 升级主版本（X.0.0），同步所有 package.json
 | 9222 端口被占用                  | 检查冲突进程：`lsof -i:9222` / `netstat -ano \| findstr 9222`    |
 | DeepSeek 认证失败                | 运行 webauth 时保持 DeepSeek 页面打开                            |
 | 守护进程启动失败                 | 查看日志：`~/.token-free-gateway/gateway.log`                    |
+| 可执行文件启动即报 `Cannot find module .../playwright-core/package.json` | 执行 `bun install`（postinstall 会给 playwright-core 打补丁）后重新构建——旧二进制固化了构建机路径 |
 | 请求挂起 / 504 超时              | 增大 `requestTimeoutSec` 或检查上游会话状态                      |
 | `/health` 返回 `session_expired` | 平台会话已过期，执行 `token-free-gateway webauth` 重新授权       |
 

@@ -2,16 +2,20 @@
 """Expose a local OpenAI-compatible API through a Cloudflare quick tunnel and
 register it as a Warp custom model endpoint (base URL, API key, models).
 
-Warp stores custom endpoints in the OS keyring (Secret Service) under the
-"AiApiKeys" key of the app's namespace. This script upserts an endpoint there
-directly, targeting official stable Warp (dev.warp.Warp), without touching the
-settings UI.
+Warp's Settings UI does not read the keyring alone: custom endpoints live in
+`~/.config/warp-terminal/settings.toml` (`[agents.custom_endpoints.<id>]`) and
+in the synced `CustomEndpoints` preference cached in `warp.sqlite`, the API key
+is stored per endpoint id in the keyring `AiCustomEndpointKeys` entry, and the
+legacy blob sits under the `AiApiKeys` key of the app's namespace (Secret
+Service, `dev.warp.Warp`). This script upserts the endpoint into all of them,
+targeting official stable Warp (dev.warp.Warp), without touching the settings
+UI.
 
 Usage:
-  tfg-x-wrap [up] [--model NAME]... [options]
-  tfg-x-wrap --models [--port PORT] [--api-key KEY]
-  tfg-x-wrap down
-  tfg-x-wrap status
+  tfg-x-warp [up] [--model NAME]... [options]
+  tfg-x-warp --models [--port PORT] [--api-key KEY]
+  tfg-x-warp down
+  tfg-x-warp status
 
 Commands:
   up       Start (or reuse) the tunnel and update the Warp endpoint. Default.
@@ -32,14 +36,15 @@ Options:
   --restart         restart Warp so it reloads the keyring
 
 The tunnel URL changes on every restart, so run `up` again after reboots or
-after `down`. Warp only reads the keyring at startup: restart it (or pass
---restart) after updating.
+after `down`. Warp loads the endpoint configuration only at startup: restart
+it (or pass --restart) after updating.
 """
 
 import argparse
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -60,15 +65,24 @@ def _require_secretstorage():
         ) from exc
     return secretstorage
 
-TUNNEL_LOG = os.path.join(tempfile.gettempdir(), "tfg-x-wrap-tunnel.log")
-TUNNEL_PID = os.path.join(tempfile.gettempdir(), "tfg-x-wrap-tunnel.pid")
+TUNNEL_LOG = os.path.join(tempfile.gettempdir(), "tfg-x-warp-tunnel.log")
+TUNNEL_PID = os.path.join(tempfile.gettempdir(), "tfg-x-warp-tunnel.pid")
 TUNNEL_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 APPS = {
     "stable": {"service": "dev.warp.Warp", "binary": "/opt/warpdotdev/warp-terminal/warp"},
 }
 AI_KEYS = "AiApiKeys"
+AI_CUSTOM_ENDPOINT_KEYS = "AiCustomEndpointKeys"
 SCHEMAS = ("openai_chat_completions", "openai_responses", "anthropic_messages")
+
+XDG_CONFIG_HOME = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+XDG_STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+SETTINGS_TOML = os.path.join(XDG_CONFIG_HOME, "warp-terminal", "settings.toml")
+WARP_SQLITE = os.path.join(XDG_STATE_HOME, "warp-terminal", "warp.sqlite")
+PREF_STORAGE_KEY = "CustomEndpoints"
+SECTION_RE = re.compile(r"^\[([^\]]+)\]\s*$")
+ENDPOINT_ID_RE = re.compile(r"^agents\.custom_endpoints\.(.+)$")
 
 def start_token_free_gateway():
     print("[token-free-gateway] Starting Chrome with debug profile...")
@@ -289,7 +303,7 @@ def cmd_models(args):
         print(f"- {name}")
 
 
-def read_keyring_json(service):
+def read_keyring_json(service, key=AI_KEYS):
     secretstorage = _require_secretstorage()
     conn = secretstorage.dbus_init()
     coll = secretstorage.get_default_collection(conn)
@@ -297,38 +311,291 @@ def read_keyring_json(service):
         coll.unlock()
     for item in coll.get_all_items():
         attrs = item.get_attributes()
-        if attrs.get("service") == service and attrs.get("key") == AI_KEYS:
+        if attrs.get("service") == service and attrs.get("key") == key:
             return json.loads(item.get_secret().decode())
     return None
 
 
-def write_keyring_json(service, data):
+def write_keyring_json(service, data, key=AI_KEYS):
     secretstorage = _require_secretstorage()
     conn = secretstorage.dbus_init()
     coll = secretstorage.get_default_collection(conn)
     if coll.is_locked():
         coll.unlock()
     coll.create_item(
-        f"{service}: {AI_KEYS}",
-        {"service": service, "key": AI_KEYS, "xdg:schema": "org.freedesktop.Secret.Generic"},
+        f"{service}: {key}",
+        {"service": service, "key": key, "xdg:schema": "org.freedesktop.Secret.Generic"},
         json.dumps(data).encode(),
         replace=True,
         content_type="text/plain",
     )
 
 
-def is_our_endpoint(ep, port):
-    host = ep.get("url", "")
+def _ep_url(ep):
+    """Endpoint base URL across stores (settings use base_url, keyring uses url)."""
+    return ep.get("base_url") or ep.get("url") or ""
+
+
+def _toml_str(value):
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _parse_endpoint_body(body):
+    """Extract name/base_url/schema/models from a settings.toml section body."""
+    endpoint = {}
+    for line in body:
+        m = re.match(r"^\s*(name|base_url|schema)\s*=\s*(.+?)\s*$", line)
+        if m and m.group(1) not in endpoint:
+            try:
+                endpoint[m.group(1)] = json.loads(m.group(2))
+            except ValueError:
+                pass
+        m = re.match(r"^\s*models\s*=\s*\[(.*)\]\s*$", line)
+        if m and "models" not in endpoint:
+            models = []
+            for entry in re.finditer(r"\{(.*?)\}", m.group(1)):
+                fields = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', entry.group(1)))
+                if fields.get("name"):
+                    models.append({"config_key": fields.get("config_key"),
+                                   "name": fields["name"]})
+            endpoint["models"] = models
+    return endpoint
+
+
+def read_settings_toml_endpoints(path=None):
+    """Return {endpoint_id: endpoint} from settings.toml custom_endpoints tables."""
+    path = path or SETTINGS_TOML
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return {}
+    endpoints = {}
+    current_id = None
+    body = []
+
+    def flush():
+        if current_id is not None:
+            parsed = _parse_endpoint_body(body)
+            if parsed.get("name") or parsed.get("base_url"):
+                endpoints[current_id] = parsed
+
+    for line in lines:
+        m = SECTION_RE.match(line)
+        if m:
+            flush()
+            header = ENDPOINT_ID_RE.match(m.group(1))
+            current_id = header.group(1) if header else None
+            body = []
+        elif current_id is not None:
+            body.append(line)
+    flush()
+    return endpoints
+
+
+def _render_endpoint_body(definition):
+    models = ", ".join(
+        "{ config_key = %s, name = %s }"
+        % (_toml_str(m["config_key"]), _toml_str(m["name"]))
+        for m in definition["models"]
+    )
+    return [
+        "base_url = " + _toml_str(definition["base_url"]),
+        "models = [" + models + "]",
+        "name = " + _toml_str(definition["name"]),
+        "schema = " + _toml_str(definition["schema"]),
+    ]
+
+
+def write_settings_toml_endpoint(endpoint_id, definition, args, path=None):
+    """Upsert [agents.custom_endpoints.<id>] in settings.toml, keeping the rest
+    of the file (and its formatting) untouched."""
+    path = path or SETTINGS_TOML
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        print(f"[settings] {path} not found; skipping settings.toml update")
+        return False
+
+    sections = []
+    for i, line in enumerate(lines):
+        m = SECTION_RE.match(line)
+        if m:
+            sections.append([i, m.group(1)])
+    for idx, section in enumerate(sections):
+        start = section[0] + 1
+        end = sections[idx + 1][0] if idx + 1 < len(sections) else len(lines)
+        section.extend([start, end])
+
+    target = None
+    drop = []
+    for header_idx, name, start, end in sections:
+        m = ENDPOINT_ID_RE.match(name)
+        if not m:
+            continue
+        eid = m.group(1)
+        parsed = _parse_endpoint_body(lines[start:end])
+        if eid == endpoint_id:
+            target = (header_idx, start, end)
+        elif parsed.get("name") == args.name:
+            drop.append((start, end))
+
+    rendered = _render_endpoint_body(definition)
+    if target:
+        # keep the section's trailing blank lines so only the value lines change
+        trailing = []
+        for body_line in reversed(lines[target[1]:target[2]]):
+            if body_line.strip():
+                break
+            trailing.append(body_line)
+        rendered = rendered + list(reversed(trailing))
+    known = re.compile(r"^\s*(name|base_url|schema|models)\s*=")
+    out = []
+    replaced = False
+    skip_until = -1
+    for i, line in enumerate(lines):
+        if i < skip_until:
+            continue
+        if any(start <= i < end for start, end in drop):
+            continue
+        if target and i == target[0]:
+            out.append(line)
+            out.extend(rendered)
+            skip_until = target[2]
+            replaced = True
+            continue
+        out.append(line)
+    if not replaced:
+        out.append(f"[agents.custom_endpoints.{endpoint_id}]")
+        out.extend(rendered)
+
+    tmp = path + ".tfg-x-wrap.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+    try:
+        os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+    print(f"[settings] {path}: '{definition['name']}' ({endpoint_id}) "
+          f"-> {definition['base_url']}")
+    return True
+
+
+def _read_warp_pref_row(path):
+    """Return (rowid, value) of the cached CustomEndpoints preference, or (None, {})."""
+    if not os.path.exists(path):
+        return None, {}
+    import sqlite3
+    try:
+        con = sqlite3.connect(path, timeout=10)
+        try:
+            rows = con.execute(
+                "SELECT id, data FROM generic_string_objects WHERE data LIKE ?",
+                ('%"storage_key":"CustomEndpoints"%',),
+            ).fetchall()
+        finally:
+            con.close()
+    except Exception:
+        return None, {}
+    for row_id, data in rows:
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            continue
+        if payload.get("storage_key") == PREF_STORAGE_KEY:
+            value = payload.get("value")
+            return row_id, value if isinstance(value, dict) else {}
+    return None, {}
+
+
+def read_warp_pref_endpoints(path=None):
+    """Return {endpoint_id: endpoint} from Warp's synced CustomEndpoints preference."""
+    return _read_warp_pref_row(path or WARP_SQLITE)[1]
+
+
+def write_warp_pref_endpoints(endpoint_id, definition, args, path=None):
+    """Upsert the endpoint in the CustomEndpoints preference cached in warp.sqlite."""
+    path = path or WARP_SQLITE
+    if not os.path.exists(path):
+        print(f"[settings] {path} not found; skipping synced preference update")
+        return False
+    import sqlite3
+    row_id, value = _read_warp_pref_row(path)
+    for eid in list(value):
+        entry = value.get(eid) or {}
+        if eid != endpoint_id and entry.get("name") == args.name:
+            value.pop(eid)
+    value[endpoint_id] = definition
+    payload = json.dumps(
+        {"storage_key": PREF_STORAGE_KEY, "value": value, "platform": "Global"},
+        separators=(",", ":"),
+    )
+    try:
+        con = sqlite3.connect(path, timeout=10)
+        try:
+            if row_id is None:
+                nxt = con.execute(
+                    "SELECT COALESCE(MAX(id), 0) + 1 FROM generic_string_objects"
+                ).fetchone()[0]
+                con.execute(
+                    "INSERT INTO generic_string_objects (id, data) VALUES (?, ?)",
+                    (nxt, payload),
+                )
+            else:
+                con.execute(
+                    "UPDATE generic_string_objects SET data = ? WHERE id = ?",
+                    (payload, row_id),
+                )
+            con.commit()
+        finally:
+            con.close()
+    except Exception as exc:
+        print(f"[settings] warning: could not update the CustomEndpoints preference "
+              f"in {path}: {exc}")
+        return False
+    print(f"[settings] CustomEndpoints preference -> {definition['base_url']}")
+    return True
+
+
+def _pick_endpoint(endpoints, args):
+    for eid, entry in endpoints.items():
+        if entry.get("name") == args.name:
+            return eid, entry
+    for eid, entry in endpoints.items():
+        if is_our_endpoint(_ep_url(entry), args.port):
+            return eid, entry
+    return None, None
+
+
+def _new_endpoint_id():
+    return f"legacy-{secrets.token_hex(12)}"
+
+
+def endpoint_definition(ep):
+    """Settings-UI shape of an endpoint: no inline api_key, no model alias."""
+    return {
+        "base_url": ep["url"],
+        "models": [{"config_key": m["config_key"], "name": m["name"]}
+                   for m in ep["models"]],
+        "name": ep["name"],
+        "schema": ep["schema"],
+    }
+
+
+def is_our_endpoint(url, port):
+    host = url or ""
     return (".trycloudflare.com" in host
             or f"//localhost:{port}" in host
             or "//127.0.0.1" in host)
 
 
-def upsert_endpoint(data, base_url, args):
+def upsert_endpoint(data, base_url, args, extra_old_models=None):
     endpoints = data.setdefault("custom_endpoints", [])
     ep = next((e for e in endpoints if e.get("name") == args.name), None)
     if ep is None:
-        ep = next((e for e in endpoints if is_our_endpoint(e, args.port)), None)
+        ep = next((e for e in endpoints if is_our_endpoint(_ep_url(e), args.port)), None)
     if ep is None:
         ep = {"name": args.name}
         endpoints.append(ep)
@@ -337,6 +604,10 @@ def upsert_endpoint(data, base_url, args):
         print(f"[keyring] updating existing endpoint '{ep.get('name')}'")
 
     old_models = {m.get("name"): m.get("config_key") for m in ep.get("models", [])}
+    if extra_old_models:
+        # settings.toml is authoritative for config keys so Warp's
+        # ExecutionProfiles base_model reference keeps pointing at the model.
+        old_models.update({k: v for k, v in extra_old_models.items() if v})
     ep.update({
         "name": ep.get("name") or args.name,
         "url": base_url,
@@ -352,24 +623,34 @@ def upsert_endpoint(data, base_url, args):
 
 
 def app_running():
-    # The main process rewrites its argv to "warp-terminal", so match by name,
-    # not by the full binary path (children keep the path in their argv).
-    try:
-        out = subprocess.run(["pgrep", "-x", "warp-terminal"], capture_output=True, text=True)
-        return bool(out.stdout.strip())
-    except FileNotFoundError:
-        return False
+    # Depending on how it was started, Warp's main process is either launched
+    # through the /usr/bin/warp-terminal symlink (comm "warp-terminal", argv
+    # rewritten) or directly as the binary by launch_app below (comm "warp",
+    # argv the full path). Children keep extra argv entries, so the exact-path
+    # pattern matches the main process only.
+    binary = APPS["stable"]["binary"]
+    for cmd in (["pgrep", "-x", "warp-terminal"], ["pgrep", "-f", f"^{binary}$"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True)
+        except FileNotFoundError:
+            return False
+        if out.stdout.strip():
+            return True
+    return False
 
 
 def stop_app():
-    subprocess.run(["pkill", "-x", "warp-terminal"], capture_output=True)
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        if not app_running():
-            print("[warp] stopped")
-            return
-        time.sleep(0.3)
-    subprocess.run(["pkill", "-9", "-x", "warp-terminal"], capture_output=True)
+    binary = APPS["stable"]["binary"]
+    for sig in ([], ["-9"]):
+        for cmd in (["-x", "warp-terminal"], ["-f", f"^{binary}$"]):
+            subprocess.run(["pkill", *sig, *cmd], capture_output=True)
+        if not sig:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if not app_running():
+                    print("[warp] stopped")
+                    return
+                time.sleep(0.3)
     time.sleep(1)
     print("[warp] force-stopped")
 
@@ -403,11 +684,41 @@ def cmd_up(args):
     maybe_start_token_free_gateway(args)
 
     service = APPS["stable"]["service"]
+
+    # The endpoint id and the model config keys must stay identical in every
+    # store Warp reads: settings.toml, the synced CustomEndpoints preference,
+    # and the keyring (legacy AiApiKeys blob + AiCustomEndpointKeys).
+    settings_eps = read_settings_toml_endpoints()
+    pref_eps = read_warp_pref_endpoints()
+    settings_id, settings_ep = _pick_endpoint(settings_eps, args)
+    pref_id, pref_ep = _pick_endpoint(pref_eps, args)
+    endpoint_id = settings_id or pref_id or _new_endpoint_id()
+    extra_old_models = {}
+    for source in (settings_ep, pref_ep):
+        if source:
+            for model in source.get("models", []):
+                extra_old_models.setdefault(model.get("name"), model.get("config_key"))
+
     data = read_keyring_json(service) or {}
-    ep = upsert_endpoint(data, base_url, args)
+    ep = upsert_endpoint(data, base_url, args, extra_old_models)
     write_keyring_json(service, data)
+
+    definition = endpoint_definition(ep)
+    write_settings_toml_endpoint(endpoint_id, definition, args)
+    write_warp_pref_endpoints(endpoint_id, definition, args)
+
+    endpoint_keys = read_keyring_json(service, AI_CUSTOM_ENDPOINT_KEYS) or {}
+    for stale in {settings_id, pref_id}:
+        if stale and stale != endpoint_id:
+            endpoint_keys.pop(stale, None)
+    endpoint_keys[endpoint_id] = ep["api_key"]
+    write_keyring_json(service, endpoint_keys, AI_CUSTOM_ENDPOINT_KEYS)
+
     models = ", ".join(m["name"] for m in ep["models"])
     print(f"[keyring] {service}: url={ep['url']} key={ep['api_key']} models=[{models}] schema={ep['schema']}")
+    print(f"[keyring] {service}: {AI_CUSTOM_ENDPOINT_KEYS} -> [{endpoint_id}] key={ep['api_key']}")
+    print(f"[settings] endpoint [{endpoint_id}] registered in settings.toml "
+          f"and the CustomEndpoints preference")
 
     if args.restart:
         launch_app()
@@ -440,6 +751,9 @@ def cmd_status(args):
         for ep in data.get("custom_endpoints", []):
             models = ", ".join(m.get("name", "?") for m in ep.get("models", []))
             print(f"{cfg['service']}: '{ep.get('name')}' -> {ep.get('url')} [{models}]")
+    for eid, ep in read_settings_toml_endpoints().items():
+        models = ", ".join(m.get("name") or "?" for m in ep.get("models", []))
+        print(f"settings.toml: [{eid}] '{ep.get('name')}' -> {ep.get('base_url')} [{models}]")
 
 
 def main():

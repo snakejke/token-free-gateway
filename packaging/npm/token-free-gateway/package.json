@@ -24,7 +24,8 @@
 		"README.md"
 	],
 	"bin": {
-		"token-free-gateway": "bin/index.js"
+		"token-free-gateway": "bin/index.js",
+		"tfg": "bin/index.js"
 	},
 	"optionalDependencies": {
 		"@andeya/token-free-gateway-darwin-arm64": "0.8.0",

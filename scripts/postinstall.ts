@@ -13,8 +13,61 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const PATCH_MARKER = "/* BUN_WS_PATCHED */";
+/** Bare word marker — the patched comment contains it exactly once. */
+const COREDIR_PATCH_MARKER = "TFG_COREDIR_PATCHED";
+const COREDIR_OLD_LINE = `const coreDir = import_path.default.dirname(require.resolve("../../../package.json"));`;
+const COREDIR_NEW_LINE = `/* TFG_COREDIR_PATCHED: require.resolve() is bound to the build-host absolute
+   path inside compiled binaries (bun build --compile) and throws on any other
+   machine with "Cannot find module .../playwright-core/package.json". coreDir
+   is only used for stack-trace prefix filtering, so a sentinel that never
+   matches a real path is a safe portable fallback. */
+const coreDir = (() => {
+  try {
+    return import_path.default.dirname(require.resolve("../../../package.json"));
+  } catch {
+    return "<playwright-core>";
+  }
+})();`;
+
+/**
+ * Patch nodePlatform.js's top-level `coreDir` resolution.
+ *
+ * Without this, every compiled binary crashes at startup on any machine that
+ * does not contain this source checkout at the exact build path (this is why
+ * release builds "break with a dependency issue" on other machines).
+ */
+function patchCoreDirResolve(): void {
+	let platformPath: string;
+	try {
+		const pwDir = path.dirname(require.resolve("playwright-core"));
+		platformPath = path.join(pwDir, "lib", "server", "utils", "nodePlatform.js");
+	} catch {
+		// playwright-core not installed
+		return;
+	}
+	if (!existsSync(platformPath)) return;
+
+	const content = readFileSync(platformPath, "utf8");
+	if (content.includes(COREDIR_PATCH_MARKER)) {
+		console.log("[postinstall] playwright-core nodePlatform.js already patched.");
+		return;
+	}
+	if (!content.includes(COREDIR_OLD_LINE)) {
+		console.warn(
+			"[postinstall] Could not find the coreDir require.resolve line in nodePlatform.js. " +
+				"playwright-core version may have changed. Skipping patch.",
+		);
+		return;
+	}
+	writeFileSync(platformPath, content.replace(COREDIR_OLD_LINE, COREDIR_NEW_LINE));
+	console.log(
+		"[postinstall] Patched playwright-core nodePlatform.js coreDir resolution for portable binaries.",
+	);
+}
 
 function main() {
+	patchCoreDirResolve();
+
 	let transportPath: string;
 	try {
 		const pwDir = path.dirname(require.resolve("playwright-core"));
