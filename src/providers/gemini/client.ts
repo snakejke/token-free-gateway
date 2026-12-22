@@ -50,7 +50,9 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			{ id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
 		],
 		pollIntervalMs: POLL_INTERVAL_MS,
-		maxWaitMs: 300_000,
+		// tied to the gateway route timeout so raising requestTimeoutSec
+		// (e.g. 600 for heavy High-thinking reviews) also extends Gemini waits
+		maxWaitMs: loadConfig().requestTimeoutSec * 1000,
 		stabilityThreshold: STABLE_READS,
 	};
 
