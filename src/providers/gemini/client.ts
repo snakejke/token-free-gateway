@@ -1,5 +1,6 @@
 import type { Page } from "playwright-core";
 import { pasteText } from "../../browser/dom-input.ts";
+import { domToMarkdown, type DomTreeNode } from "../../browser/dom-markdown.ts";
 import { BaseDomClient } from "../factory/base-dom-client.ts";
 import type { DomClientConfig, NormalizedSendParams } from "../factory/types.ts";
 import { parseCookieHeader } from "../shared/cookie-parser.ts";
@@ -7,8 +8,30 @@ import type { StreamResult } from "../types.ts";
 import type { GeminiWebAuth } from "./auth.ts";
 import { parseGeminiStream } from "./stream.ts";
 
+const GEMINI_NEW_CHAT_URL = "https://gemini.google.com/app";
+const POLL_INTERVAL_MS = 500;
+/** Consecutive identical reads (after Stop disappears) that count as done. */
+const STABLE_READS = 8;
+
+const EDITOR_SELECTORS = [
+	'[contenteditable="true"]',
+	'div[role="textbox"]',
+	'textarea[placeholder*="Gemini"]',
+	'textarea[aria-label*="prompt"]',
+	"textarea",
+];
+
 function delay(ms: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, ms));
+}
+
+interface GeminiSnapshot {
+	count: number;
+	stopVisible: boolean;
+	/** Angular loading indicators (surf-cli's generation-in-progress signal). */
+	loading: boolean;
+	doneButtons: boolean;
+	lastTree: DomTreeNode | null;
 }
 
 export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
@@ -16,16 +39,16 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 
 	protected readonly config: DomClientConfig = {
 		hostKey: "gemini.google.com",
-		startUrl: "https://gemini.google.com/app",
+		startUrl: GEMINI_NEW_CHAT_URL,
 		cookieDomain: ".google.com",
 		models: [
 			{ id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite" },
 			{ id: "gemini-3.6-flash", name: "Gemini 3.6 Flash" },
 			{ id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
 		],
-		pollIntervalMs: 2000,
-		maxWaitMs: 120_000,
-		stabilityThreshold: 2,
+		pollIntervalMs: POLL_INTERVAL_MS,
+		maxWaitMs: 300_000,
+		stabilityThreshold: STABLE_READS,
 	};
 
 	protected getCookies() {
@@ -33,125 +56,421 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 	}
 
 	protected async sendViaDom(page: Page, params: NormalizedSendParams): Promise<string> {
-		const inputSelectors = [
-			'textarea[placeholder*="Gemini"]',
-			'textarea[placeholder*="问问"]',
-			'textarea[aria-label*="prompt"]',
-			"textarea",
-			'div[role="textbox"]',
-			'[contenteditable="true"]',
-		];
-		let inputHandle = null;
-		for (const sel of inputSelectors) {
-			inputHandle = await page.$(sel);
-			if (inputHandle) break;
+		const deadline = Date.now() + (this.config.maxWaitMs ?? 300_000);
+		const throwIfAborted = () => {
+			if (params.signal?.aborted) throw new Error("gemini-web request aborted");
+		};
+
+		// 1. Fresh chat for every request: navigate to the clean new-chat URL
+		// (never reuse an old thread URL), so the transcript starts empty and
+		// extraction cannot pick up earlier turns. Keep the account index
+		// (/u/<n>/app, as surf-cli sessions do): the bare /app URL makes
+		// Gemini boot twice (redirect to the indexed path after mount),
+		// which destroys execution contexts mid-request. Then wait for the
+		// page to be *fully* loaded/hydrated before touching the composer —
+		// sending into a half-hydrated editor silently no-ops and hangs.
+		const accountIdx = page.url().match(/gemini\.google\.com\/u\/(\d+)\//)?.[1];
+		const newChatUrl = accountIdx
+			? `https://gemini.google.com/u/${accountIdx}/app`
+			: GEMINI_NEW_CHAT_URL;
+		await page.goto(newChatUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+		await page.waitForLoadState("load", { timeout: 60_000 }).catch(() => {});
+		await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+
+		const inputHandle = await this.waitForEditor(page, deadline, throwIfAborted);
+		void inputHandle;
+		// NOTE (2026-12-22 live evidence): forcing High made even a trivial
+		// "Reply OK" prompt exceed the 300s gateway timeout (Neon+High thinks
+		// for minutes before the first token), while the account default
+		// answered the same prompt in ~8s. High stays available via env.
+		if (process.env.TFG_GEMINI_THINKING_HIGH === "1") {
+			await this.ensureThinkingHigh(page);
 		}
-		if (!inputHandle) throw new Error("Gemini: could not find chat input");
-
-		await inputHandle.click();
-		await delay(300);
-		await pasteText(page, params.message, inputHandle);
-		await delay(300);
-		await page.keyboard.press("Enter");
-
-		return this.pollForStableText(async () => {
-			const result = await page.evaluate(() => {
-				const clean = (t: string) => t.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
-				const getText = (el: Element): string => clean((el as HTMLElement).innerText ?? "");
-
-				const sidebarRoot = document.querySelector('[aria-label*="对话"], [class*="sidebar"], nav');
-				const inputEl = document.querySelector(
-					'[contenteditable="true"], textarea, [placeholder*="Gemini"], [placeholder*="问问"]',
+		let beforeCount = 0;
+		for (let attempt = 0; attempt < 20; attempt++) {
+			try {
+				beforeCount = await page.evaluate(
+					() => document.querySelectorAll("model-response").length,
 				);
-				const inputRoot =
-					inputEl?.closest("form") ??
-					inputEl?.closest("[class*='input']") ??
-					inputEl?.parentElement?.parentElement;
-				const isExcluded = (el: Element) => sidebarRoot?.contains(el) || inputRoot?.contains(el);
+				break;
+			} catch {
+				// Navigation in flight (Gemini redirects /app to the account
+				// path and to the thread URL) — retry instead of failing.
+				await delay(500);
+			}
+		}
 
-				const noisePatterns = [
-					"Ask Gemini",
-					"问问 Gemini",
-					"Enter a prompt",
-					"输入提示",
-					"需要我为你做些什么",
-					"发起新对话",
-					"我的内容",
-					"设置和帮助",
-					"制作图片",
-					"创作音乐",
-					"帮我学习",
-					"随便写点什么",
-					"给我的一天注入活力",
-					"升级到 Google AI Plus",
-					"正在加载",
-					"复制",
-					"分享",
-					"修改",
-					"朗读",
-				];
-				const isNoise = (t: string) =>
-					t.length < 20 ||
-					noisePatterns.some((p) => t.includes(p)) ||
-					/^(你好|需要我|sage)/i.test(t);
-				const stripTrailingUI = (t: string) =>
-					t
-						.replace(
-							/\n?\s*(复制|分享|修改|朗读|Copy|Share|Edit|Read aloud|thumb_up|thumb_down|more_vert)[\s\n]*/gi,
-							"",
-						)
-						.replace(/\s+$/, "");
+		// Attach files (if any) before typing, via the real file chooser.
+		if (params.attachments?.length) {
+			await this.uploadAttachments(page, params.attachments, deadline, throwIfAborted);
+		}
 
-				const main =
-					document.querySelector("main") ??
-					document.querySelector('[role="main"]') ??
-					document.querySelector('[class*="chat"]') ??
-					document.body;
-				const scoped = main === document.body ? document : main;
-				let text = "";
+		// Type into a *freshly queried* editor (handles go stale across the
+		// picker/upload re-renders). Primary path mirrors surf-cli's in-page
+		// protocol: focus the editor, execCommand selectAll + insertText.
+		// Fall back to the shared pasteText helper only if that misses.
+		if (!(await this.typePrompt(page, params.message))) {
+			throw new Error("Gemini: prompt text did not reach the editor");
+		}
 
-				const modelSelectors = [
-					"model-response message-content",
-					'[data-message-author="model"] .message-content',
-					'[data-message-author="model"]',
-					'[data-sender="model"]',
-					'[class*="model-response"] [class*="markdown"]',
-					'[class*="model-response"]',
-					'[class*="response-content"] [class*="markdown"]',
-					'[class*="response-content"]',
-				];
-				for (const sel of modelSelectors) {
-					const els = scoped.querySelectorAll(sel);
-					for (let i = els.length - 1; i >= 0; i--) {
-						const el = els[i]!;
-						if (isExcluded(el)) continue;
-						const t = getText(el);
-						if (t.length >= 30 && !isNoise(t)) {
-							text = stripTrailingUI(t);
-							break;
+		// 2. Submit via the visible Send button; Enter only as a fallback.
+		const sentAt = Date.now();
+		let resendTried = false;
+		await this.clickSend(page);
+
+		// 3. Honest completion polling (no early return on the thinking phase):
+		// done = new model-response exists, no Stop button, and either the
+		// finished-response buttons appeared or the text stayed stable for
+		// STABLE_READS consecutive polls after generation stopped.
+		let lastMarkdown = "";
+		let stableReads = 0;
+		let idleReads = 0;
+		let sawNewResponse = false;
+		let generationStarted = false;
+
+		while (Date.now() < deadline) {
+			throwIfAborted();
+			let snapshot: GeminiSnapshot | null;
+			try {
+				snapshot = await page.evaluate((): GeminiSnapshot | null => {
+				const isVisible = (el: Element): boolean => {
+					const node = el as HTMLElement;
+					return node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
+				};
+
+				const serialize = (node: Node): DomTreeNode | null => {
+					if (node.nodeType === Node.TEXT_NODE) {
+						return { tag: "#text", text: node.textContent ?? "" };
+					}
+					if (node.nodeType !== Node.ELEMENT_NODE) return null;
+					const el = node as Element;
+					const attrs: Record<string, string> = {};
+					for (const attr of Array.from(el.attributes ?? [])) {
+						if (
+							attr.name === "class" ||
+							attr.name === "href" ||
+							attr.name === "aria-label" ||
+							attr.name === "data-language" ||
+							attr.name === "data-lang" ||
+							attr.name.startsWith("data-")
+						) {
+							attrs[attr.name] = attr.value;
 						}
 					}
-					if (text) break;
+					return {
+						tag: el.tagName.toLowerCase(),
+						attrs,
+						children: Array.from(el.childNodes).map(serialize).filter((c) => c !== null),
+					};
+				};
+
+				const responses = Array.from(document.querySelectorAll("model-response"));
+				const last = responses[responses.length - 1] ?? null;
+				const stopVisible = Array.from(
+					document.querySelectorAll('button[aria-label*="Stop"]'),
+				).some(isVisible);
+				// surf-cli's in-page poll: generation in progress iff an Angular
+				// loading indicator is present in the DOM.
+				const loading = Array.from(
+					document.querySelectorAll('mat-progress-bar, .loading-indicator, message-loading'),
+				).some(isVisible);
+
+				let doneButtons = false;
+				let lastTree: DomTreeNode | null = null;
+				if (last) {
+					const buttons = Array.from(last.querySelectorAll("button"));
+					doneButtons = buttons.some((btn) => {
+						const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`;
+						return /copy|good response|bad response/i.test(label);
+					});
+					const content = last.querySelector("message-content") ?? last;
+					lastTree = serialize(content);
 				}
-				if (!text) {
-					for (const sel of ['[class*="markdown"]', "article"]) {
-						const els = scoped.querySelectorAll(sel);
-						for (let i = els.length - 1; i >= 0; i--) {
-							const el = els[i]!;
-							if (isExcluded(el)) continue;
-							const t = getText(el);
-							if (t.length >= 30 && !isNoise(t)) {
-								text = stripTrailingUI(t);
-								break;
-							}
-						}
-						if (text) break;
+
+				return { count: responses.length, stopVisible, loading, doneButtons, lastTree };
+				});
+			} catch {
+				// Transient navigation (execution context destroyed): Gemini
+				// reloads/redirects mid-generation. Keep polling instead of
+				// failing the request with a 502.
+				await delay(1000);
+				continue;
+			}
+
+			if (snapshot && (snapshot.stopVisible || snapshot.loading || snapshot.count > beforeCount)) {
+				generationStarted = true;
+			}
+			// If generation never started (send click landed before hydration),
+			// re-click Send once while the prompt is still in the editor.
+			if (
+				snapshot &&
+				!resendTried &&
+				!generationStarted &&
+				Date.now() - sentAt > 12_000
+			) {
+				resendTried = true;
+				if (await this.editorContains(page, params.message)) {
+					console.warn("[GeminiWebClient] generation did not start in 12s, re-clicking Send");
+					await this.clickSend(page);
+				}
+			}
+			if (snapshot && snapshot.count > beforeCount) {
+				sawNewResponse = true;
+				const markdown = snapshot.lastTree ? domToMarkdown(snapshot.lastTree) : "";
+				if (markdown) {
+					if (markdown === lastMarkdown) stableReads++;
+					else {
+						lastMarkdown = markdown;
+						stableReads = 0;
 					}
 				}
-				return text;
-			});
-			return result;
-		}, params.signal);
+				// surf-cli completion rule: no loading indicators + text present.
+				// Deliberately NOT gated on the Stop button: after generation
+				// finishes the composer Stop button lingers in the DOM with
+				// layout rects (observed live), so requiring it to disappear
+				// hangs the poll until deadline despite the answer being there.
+				// Also NOT gated on doneButtons: the code-block header's Copy
+				// button appears while code is still streaming, and exiting
+				// then truncates code answers. Require text stability instead.
+				idleReads = !snapshot.loading && lastMarkdown ? idleReads + 1 : 0;
+				if (lastMarkdown && !snapshot.loading && stableReads >= STABLE_READS) {
+					break;
+				}
+			}
+			await delay(POLL_INTERVAL_MS);
+		}
+
+		// 4. Anti-echo extraction guards: an empty/echo "answer" is an error,
+		// never a fake HTTP 200.
+		const text = lastMarkdown.trim();
+		if (!text) {
+			throw new Error(
+				sawNewResponse
+					? "Gemini: model response was empty after generation finished"
+					: "Gemini: no model response detected (timeout or not logged in)",
+			);
+		}
+		if (text.startsWith("You said")) {
+			throw new Error("Gemini: extracted text is a prompt echo (starts with 'You said')");
+		}
+		if (text === params.message.trim()) {
+			throw new Error("Gemini: extracted text equals the prompt (echo)");
+		}
+		return text;
+	}
+
+	/**
+	 * Ensure the composer's thinking level is High (the account default is
+	 * Low). The picker button advertises the current state in its aria-label
+	 * ("Open mode picker, currently Neon High"), so this is a no-op once set.
+	 * Best-effort: any failure is logged and the request proceeds.
+	 */
+	private async ensureThinkingHigh(page: Page): Promise<void> {
+		try {
+			const picker = page.locator('button[aria-label*="mode picker" i]').first();
+			if ((await picker.count()) === 0) return;
+			const label = (await picker.getAttribute("aria-label")) ?? "";
+			if (label.includes("High")) return;
+
+			await picker.click({ timeout: 10_000 });
+			const thinkingItem = page.locator('[role="menuitem"]:has-text("Thinking level")').first();
+			await thinkingItem.waitFor({ state: "visible", timeout: 10_000 });
+			await thinkingItem.click({ timeout: 5_000 }).catch(() => thinkingItem.hover({ timeout: 5_000 }));
+			const highItem = page.locator('[role="menuitemradio"]:has-text("High")').first();
+			await highItem.waitFor({ state: "visible", timeout: 10_000 });
+			await highItem.click({ timeout: 10_000 });
+			await page.waitForTimeout(800);
+			console.log("[GeminiWebClient] thinking level set to High");
+		} catch (err) {
+			console.warn(`[GeminiWebClient] could not set thinking level High: ${String(err)}`);
+			await page.keyboard.press("Escape").catch(() => {});
+		}
+	}
+
+	/** Re-query a visible editor handle (handles go stale across re-renders). */
+	private async freshEditor(page: Page): Promise<import("playwright-core").ElementHandle | null> {
+		for (const sel of EDITOR_SELECTORS) {
+			try {
+				const handle = await page.$(sel);
+				if (handle && (await handle.isVisible().catch(() => false))) return handle;
+			} catch {
+				continue;
+			}
+		}
+		return null;
+	}
+
+	private async pageLoading(page: Page): Promise<boolean> {
+		return page
+			.evaluate(() => {
+				const els = document.querySelectorAll(
+					'mat-progress-bar, .loading-indicator, message-loading',
+				);
+				return Array.from(els).some((el) => (el as HTMLElement).getClientRects().length > 0);
+			})
+			.catch(() => true);
+	}
+
+	/**
+	 * Wait until the composer is genuinely usable: visible editor,
+	 * readyState complete, no loading indicators — seen stable for 3
+	 * consecutive polls (surf-cli waits out the full app boot the same way;
+	 * a merely-present editor is not hydrated yet).
+	 */
+	private async waitForEditor(
+		page: Page,
+		deadline: number,
+		throwIfAborted: () => void,
+	): Promise<import("playwright-core").ElementHandle> {
+		let stableSeen = 0;
+		while (Date.now() < deadline) {
+			throwIfAborted();
+			const handle = await this.freshEditor(page);
+			if (handle) {
+				const ready = await page
+					.evaluate(() => document.readyState === "complete")
+					.catch(() => false);
+				if (ready && !(await this.pageLoading(page))) {
+					stableSeen++;
+					if (stableSeen >= 3) {
+						await delay(1000);
+						return handle;
+					}
+				} else {
+					stableSeen = 0;
+				}
+			} else {
+				stableSeen = 0;
+			}
+			await delay(500);
+		}
+		throw new Error("Gemini: could not find a visible chat editor");
+	}
+
+	/**
+	 * Type the prompt surf-cli style: fresh editor, focus, selectAll +
+	 * execCommand insertText (twice-verified), pasteText helper as fallback.
+	 */
+	private async typePrompt(page: Page, message: string): Promise<boolean> {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const editor = await this.freshEditor(page);
+			if (!editor) continue;
+			const inserted = await editor
+				.evaluate((el: Element, text: string) => {
+					const node = el as HTMLElement;
+					node.focus();
+					try {
+						document.execCommand("selectAll", false, undefined);
+						return document.execCommand("insertText", false, text);
+					} catch {
+						return false;
+					}
+				}, message)
+				.catch(() => false);
+			void inserted;
+			if (await this.editorContains(page, message)) return true;
+			await editor.click().catch(() => {});
+			await pasteText(page, message, editor).catch(() => {});
+			if (await this.editorContains(page, message)) return true;
+		}
+		return false;
+		}
+
+	private async editorContains(page: Page, message: string): Promise<boolean> {
+		const probe = message.trim().slice(0, 40);
+		if (!probe) return true;
+		try {
+			return await page.evaluate((needle: string) => {
+			const editor =
+				document.querySelector('[contenteditable="true"]') ??
+				document.querySelector('div[role="textbox"]') ??
+				document.querySelector("textarea");
+			if (!editor) return false;
+			const text =
+				(editor as HTMLTextAreaElement).value ??
+				(editor as HTMLElement).innerText ??
+				editor.textContent ??
+				"";
+				return text.includes(needle);
+			}, probe);
+		} catch {
+			return false;
+		}
+	}
+
+	private async clickSend(page: Page): Promise<void> {
+		// surf-cli in-page protocol: click the Send button from page JS.
+		const clickedInPage = await page
+			.evaluate(() => {
+				const btn =
+					document.querySelector('button[aria-label="Send message"]') ??
+					document.querySelector('button[aria-label*="Send"]');
+				if (!btn) return false;
+				(btn as HTMLButtonElement).click();
+				return true;
+			})
+			.catch(() => false);
+		if (clickedInPage) return;
+		const sendButton = page.locator('button[aria-label*="Send"]').first();
+		try {
+			await sendButton.waitFor({ state: "visible", timeout: 5_000 });
+			await sendButton.click({ timeout: 5_000 });
+			return;
+		} catch {
+			await page.keyboard.press("Enter");
+		}
+	}
+
+	/** Attach files through the composer "Upload & tools" -> "Upload files" menu. */
+	private async uploadAttachments(
+		page: Page,
+		attachments: NonNullable<NormalizedSendParams["attachments"]>,
+		deadline: number,
+		throwIfAborted: () => void,
+	): Promise<void> {
+		const uploadButton = page.locator('button[aria-label*="Upload"]').first();
+		await uploadButton.waitFor({ state: "visible", timeout: 15_000 });
+		await uploadButton.click();
+		await page.waitForTimeout(500);
+
+		// The composer menu can leave a hidden duplicate menuitem in the DOM;
+		// strict-mode locators then time out on the invisible first match.
+		const menuItem = page
+			.locator('[role="menuitem"]:has-text("Upload files")')
+			.filter({ visible: true })
+			.first();
+		await menuItem.waitFor({ state: "visible", timeout: 10_000 });
+		const [fileChooser] = await Promise.all([
+			page.waitForEvent("filechooser", { timeout: 15_000 }),
+			menuItem.click(),
+		]);
+		await fileChooser.setFiles(attachments.map((a) => a.path));
+
+		// Wait until every file chip shows up in the composer.
+		for (const att of attachments) {
+			const chipDeadline = Math.min(deadline, Date.now() + 30_000);
+			let attached = false;
+			while (Date.now() < chipDeadline) {
+				throwIfAborted();
+				attached = await page.evaluate((needles: string[]) => {
+					const bodyText = document.body.innerText;
+					if (needles.some((n) => n && bodyText.includes(n))) return true;
+					// Chip close buttons read e.g. "close AGENTS" (stem only, no
+					// extension) — match against the stem too.
+					const labels = Array.from(
+						document.querySelectorAll('button[aria-label*="close" i]'),
+					).map((btn) => (btn.getAttribute("aria-label") ?? "").toLowerCase());
+					return needles.some(
+						(n) => n && labels.some((label) => label.includes(n.toLowerCase())),
+					);
+				}, [att.name, att.name.replace(/\.[^.]+$/, "")]);
+				if (attached) break;
+				await delay(500);
+			}
+			if (!attached) {
+				throw new Error(`Gemini: attachment "${att.name}" did not appear in the editor`);
+			}
+		}
 	}
 
 	protected override formatSsePayload(text: string): string {

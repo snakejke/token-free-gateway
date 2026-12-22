@@ -4,7 +4,12 @@ import { throwIfSessionExpired } from "../shared/error-guard.ts";
 import type { EvalResult } from "../shared/eval-helpers.ts";
 import { ensurePage } from "../shared/page-lifecycle.ts";
 import { textToStream } from "../shared/stream-helpers.ts";
-import type { ModelInfo, StreamResult, WebProviderClient } from "../types.ts";
+import type {
+	ModelInfo,
+	ResolvedAttachment,
+	StreamResult,
+	WebProviderClient,
+} from "../types.ts";
 import { ProviderApiError } from "../types.ts";
 import type { ApiClientConfig, NormalizedSendParams } from "./types.ts";
 
@@ -75,12 +80,14 @@ export abstract class BaseApiClient<TAuth = unknown> implements WebProviderClien
 		message: string;
 		model?: string;
 		signal?: AbortSignal;
+		attachments?: ResolvedAttachment[];
 	}): Promise<ReadableStream<Uint8Array>> {
 		const page = await this.getPage();
 		const normalized: NormalizedSendParams = {
 			message: params.message,
 			model: params.model || this.config.defaultModel,
 			signal: params.signal,
+			attachments: params.attachments,
 		};
 
 		try {

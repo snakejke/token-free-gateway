@@ -270,6 +270,146 @@ describe("parseDeepSeekStream: real merged-model fragment stream", () => {
 		expect(ids).toEqual([2]);
 	});
 
+	test("keeps SEARCH fragment narration out of the answer", async () => {
+		// With web search enabled, DeepSeek streams a SEARCH fragment whose
+		// content is the model's search narration. It must land in
+		// reasoning_content only — never at the head of `content`
+		// (live regression: content started with "搜索到 16 个网页...").
+		const events = [
+			JSON.stringify({
+				v: {
+					response: {
+						fragments: [{ id: 2, type: "SEARCH", content: "搜索到 16 个网页" }],
+					},
+				},
+			}),
+			JSON.stringify({ p: "response/fragments/-1/content", o: "APPEND", v: "显示时间" }),
+			JSON.stringify({ v: "信息" }),
+			JSON.stringify({
+				p: "response/fragments",
+				o: "APPEND",
+				v: [{ id: 3, type: "THINK", content: "整理结果" }],
+			}),
+			JSON.stringify({
+				p: "response/fragments",
+				o: "APPEND",
+				v: [{ id: 4, type: "RESPONSE", content: "现在是23:47" }],
+			}),
+			JSON.stringify({ v: "，冬季。" }),
+		];
+		const deltas: string[] = [];
+
+		const result = await parseDeepSeekStream(streamFromEvents(events), (delta) =>
+			deltas.push(delta),
+		);
+
+		expect(result.text).toBe("现在是23:47，冬季。");
+		expect(result.text).not.toContain("搜索到");
+		expect(deltas.join("")).toBe("现在是23:47，冬季。");
+		expect(result.thinkingText).toContain("搜索到 16 个网页显示时间信息");
+		expect(result.thinkingText).toContain("整理结果");
+	});
+
+	test("routes search_result announcements to reasoning, not content", async () => {
+		const events = [
+			JSON.stringify({ type: "search_result", v: { query: "北京 时间" } }),
+			JSON.stringify({ p: "response/search_status", v: "SEARCHING" }),
+			JSON.stringify({ p: "response/content", v: "答案" }),
+		];
+
+		const result = await parseDeepSeekStream(streamFromEvents(events));
+
+		expect(result.text).toBe("答案");
+		expect(result.text).not.toContain("Researching");
+		expect(result.thinkingText).toContain("[Researching: 北京 时间...]");
+		expect(result.thinkingText).not.toContain("SEARCHING");
+	});
+
+	test("registers SEARCH fragments announced inside BATCH sub-events", async () => {
+		// Live shape: DeepSeek wraps sub-events in
+		// {p:"response", o:"BATCH", v:[{p,o,v}...]}; the SEARCH fragment APPEND
+		// rides inside it. Its following deltas must not reach `content`.
+		const events = [
+			JSON.stringify({
+				p: "response",
+				o: "BATCH",
+				v: [
+					{
+						p: "response/fragments",
+						o: "APPEND",
+						v: [{ id: 2, type: "SEARCH", content: "" }],
+					},
+				],
+			}),
+			JSON.stringify({ p: "response/fragments/-1/content", o: "APPEND", v: "搜索到 25 个网页" }),
+			JSON.stringify({ v: "显示时间" }),
+			JSON.stringify({
+				p: "response/fragments",
+				o: "APPEND",
+				v: [{ id: 3, type: "RESPONSE", content: "北京时间 23:47" }],
+			}),
+		];
+		const deltas: string[] = [];
+
+		const result = await parseDeepSeekStream(streamFromEvents(events), (delta) =>
+			deltas.push(delta),
+		);
+
+		expect(result.text).toBe("北京时间 23:47");
+		expect(result.text).not.toContain("搜索到");
+		expect(deltas.join("")).toBe("北京时间 23:47");
+		expect(result.thinkingText).toContain("搜索到 25 个网页显示时间");
+	});
+
+	test("routes relative fragment content (search-result triplet) to thinking", async () => {
+		// Live wire shape (web search): after the THINK snapshot, the search
+		// fragment finishes with its narration delivered three ways — BATCH
+		// sub-event {p:"content"} under fragments/-1, bare {p:"content"}, and
+		// fragments/-1/content. None of them may enter `content`.
+		const events = [
+			JSON.stringify({
+				p: "response",
+				o: "BATCH",
+				v: [
+					{
+						p: "fragments",
+						v: [{ id: 2, type: "THINK", content: "надо найти время" }],
+					},
+				],
+			}),
+			JSON.stringify({
+				p: "response/fragments/-1/results",
+				o: "SET",
+				v: [{ url: "https://example.com", title: "t" }],
+			}),
+			JSON.stringify({
+				p: "response/fragments/-1",
+				o: "BATCH",
+				v: [
+					{ p: "status", v: "FINISHED" },
+					{ p: "content", v: "搜索到 30 个网页" },
+				],
+			}),
+			JSON.stringify({ p: "content", v: "搜索到 30 个网页" }),
+			JSON.stringify({ p: "response/fragments/-1/content", v: "搜索到 30 个网页" }),
+			JSON.stringify({
+				p: "response/fragments",
+				o: "APPEND",
+				v: [{ id: 3, type: "RESPONSE", content: "Сейчас 23:47" }],
+			}),
+		];
+		const deltas: string[] = [];
+
+		const result = await parseDeepSeekStream(streamFromEvents(events), (delta) =>
+			deltas.push(delta),
+		);
+
+		expect(result.text).toBe("Сейчас 23:47");
+		expect(result.text).not.toContain("搜索到");
+		expect(deltas.join("")).toBe("Сейчас 23:47");
+		expect(result.thinkingText).toContain("搜索到 30 个网页");
+	});
+
 	test("does not duplicate content when the snapshot repeats", async () => {
 		const events = [
 			JSON.stringify({

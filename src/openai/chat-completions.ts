@@ -1,5 +1,12 @@
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { evictProviderClient } from "../providers/registry.ts";
-import type { WebProviderClient } from "../providers/types.ts";
+import type {
+	AttachmentInput,
+	ResolvedAttachment,
+	WebProviderClient,
+} from "../providers/types.ts";
 import { ProviderApiError, SessionExpiredError } from "../providers/types.ts";
 import { buildPromptFromMessages, parseToolResponse } from "../tool-calling/converter.ts";
 import { makeChunk, sseDone, sseEvent, sseHeaders } from "./sse.ts";
@@ -18,6 +25,53 @@ export function setRouteTimeoutSec(sec: number): void {
 
 function generateId(): string {
 	return `chatcmpl-${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+}
+
+/**
+ * Turn raw `attachments` from the request body into files on disk:
+ * `path` entries are validated on the gateway host, `content`+`name`
+ * entries are written to a temp file (marked `temp` for cleanup).
+ */
+async function resolveAttachments(
+	inputs?: AttachmentInput[],
+): Promise<ResolvedAttachment[]> {
+	if (!inputs?.length) return [];
+	const resolved: ResolvedAttachment[] = [];
+	try {
+		for (const [i, att] of inputs.entries()) {
+			if (att.path) {
+				const abs = path.resolve(att.path);
+				const st = await stat(abs).catch(() => null);
+				if (!st?.isFile()) {
+					throw new Error(`attachments[${i}].path is not a readable file: ${att.path}`);
+				}
+				resolved.push({ path: abs, name: att.name?.trim() || path.basename(abs) });
+			} else if (typeof att.content === "string") {
+				const rawName = (att.name ?? "").trim();
+				if (!rawName) {
+					throw new Error(`attachments[${i}] with content requires a name`);
+				}
+				const safeName = path.basename(rawName).replace(/[^\w.\- ]+/g, "_");
+				const dir = path.join(os.tmpdir(), "tfg-attachments");
+				await mkdir(dir, { recursive: true });
+				const file = path.join(dir, `${crypto.randomUUID()}-${safeName}`);
+				await writeFile(file, att.content, "utf-8");
+				resolved.push({ path: file, name: safeName, temp: true });
+			} else {
+				throw new Error(`attachments[${i}] requires either path or content+name`);
+			}
+		}
+	} catch (err) {
+		await cleanupTempAttachments(resolved);
+		throw err;
+	}
+	return resolved;
+}
+
+async function cleanupTempAttachments(attachments: ResolvedAttachment[]): Promise<void> {
+	for (const att of attachments) {
+		if (att.temp) await rm(att.path, { force: true }).catch(() => {});
+	}
 }
 
 function estimateTokens(text: string): number {
@@ -44,9 +98,16 @@ export async function handleChatCompletions(
 		return jsonError("Could not construct prompt from messages", 400);
 	}
 
+	let attachments: ResolvedAttachment[];
+	try {
+		attachments = await resolveAttachments(body.attachments);
+	} catch (err) {
+		return jsonError(err instanceof Error ? err.message : String(err), 400);
+	}
+
 	const handler = body.stream
-		? handleStreaming(id, model, prompt, hasTools, body, client)
-		: handleNonStreaming(id, model, prompt, hasTools, body, client);
+		? handleStreaming(id, model, prompt, hasTools, body, client, attachments)
+		: handleNonStreaming(id, model, prompt, hasTools, body, client, attachments);
 
 	const timeout = new Promise<Response>((resolve) =>
 		setTimeout(() => {
@@ -65,9 +126,10 @@ async function handleNonStreaming(
 	hasTools: boolean,
 	body: ChatCompletionRequest,
 	client: WebProviderClient,
+	attachments: ResolvedAttachment[],
 ): Promise<Response> {
 	try {
-		const stream = await client.sendMessage({ message: prompt, model });
+		const stream = await client.sendMessage({ message: prompt, model, attachments });
 		const result = await client.parseStream(stream);
 
 		// Fallback: if parser put answer into thinkingText (e.g. missing </think>), ensure content is not empty/null
@@ -120,6 +182,8 @@ async function handleNonStreaming(
 		return Response.json(response);
 	} catch (err) {
 		return providerErrorResponse(err, "non-streaming");
+	} finally {
+		await cleanupTempAttachments(attachments);
 	}
 }
 
@@ -177,6 +241,7 @@ async function handleStreaming(
 	hasTools: boolean,
 	body: ChatCompletionRequest,
 	client: WebProviderClient,
+	attachments: ResolvedAttachment[],
 ): Promise<Response> {
 	// Await sendMessage BEFORE creating the SSE stream so that pre-stream
 	// errors (auth, rate-limit, model-not-available) return a proper HTTP
@@ -184,8 +249,9 @@ async function handleStreaming(
 	// client cannot parse as a ChatCompletionChunk.
 	let providerStream: ReadableStream<Uint8Array>;
 	try {
-		providerStream = await client.sendMessage({ message: prompt, model });
+		providerStream = await client.sendMessage({ message: prompt, model, attachments });
 	} catch (err) {
+		await cleanupTempAttachments(attachments);
 		return providerErrorResponse(err, "streaming (pre-stream)");
 	}
 
@@ -207,6 +273,8 @@ async function handleStreaming(
 				console.error(`[chat-completions] Stream error (mid-stream): ${message}`);
 				w.error(message);
 				w.done();
+			} finally {
+				await cleanupTempAttachments(attachments);
 			}
 			w.close();
 		},

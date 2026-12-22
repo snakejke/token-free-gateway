@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { Page } from "playwright-core";
 import { BaseApiClient } from "../factory/base-api-client.ts";
 import type { ApiClientConfig, NormalizedSendParams } from "../factory/types.ts";
@@ -7,7 +8,7 @@ import { throwIfSessionExpired } from "../shared/error-guard.ts";
 import type { EvalResult } from "../shared/eval-helpers.ts";
 import { raceAbortSignal } from "../shared/eval-helpers.ts";
 import { textToStream } from "../shared/stream-helpers.ts";
-import type { StreamResult } from "../types.ts";
+import type { ResolvedAttachment, StreamResult } from "../types.ts";
 import type { DeepSeekWebCredentials } from "./auth.ts";
 import { parseDeepSeekStream } from "./stream.ts";
 
@@ -122,11 +123,22 @@ export class DeepSeekWebClient extends BaseApiClient<DeepSeekWebCredentials> {
 		message: string;
 		model?: string;
 		signal?: AbortSignal;
+		attachments?: ResolvedAttachment[];
 	}): Promise<ReadableStream<Uint8Array>> {
 		await this.getPage();
 		if (!this.chatSessionId) {
 			const session = await this.createChatSession();
 			this.chatSessionId = session.chat_session_id || "";
+		}
+		// Upload attachments first; the completion call references them by
+		// id (`ref_file_ids`), which `chatCompletions` already supports.
+		let fileIds: string[] | undefined;
+		if (params.attachments?.length) {
+			fileIds = [];
+			for (const att of params.attachments) {
+				const data = await readFile(att.path);
+				fileIds.push(await this.uploadFile(data, att.name));
+			}
 		}
 		const body = await this.chatCompletions({
 			sessionId: this.chatSessionId,
@@ -134,6 +146,7 @@ export class DeepSeekWebClient extends BaseApiClient<DeepSeekWebCredentials> {
 			message: params.message,
 			model: params.model,
 			signal: params.signal,
+			fileIds,
 		});
 		if (!body) throw new Error("DeepSeek Web API returned empty response body");
 		return body;
@@ -395,10 +408,16 @@ export class DeepSeekWebClient extends BaseApiClient<DeepSeekWebCredentials> {
 			new (globalThis as unknown as { Blob: new (p: unknown[]) => Blob }).Blob([fileData]),
 			fileName,
 		);
+		// serverHeaders() carries "Content-Type: application/json" for the JSON
+		// APIs — it must NOT leak into the multipart upload: fetch has to set
+		// its own "multipart/form-data; boundary=..." or DeepSeek rejects the
+		// request with 400 "Invalid boundary".
+		const uploadHeaders = { ...this.serverHeaders() };
+		delete uploadHeaders["Content-Type"];
 		const res = await fetch(`https://chat.deepseek.com${targetPath}`, {
 			method: "POST",
 			headers: {
-				...this.serverHeaders(),
+				...uploadHeaders,
 				"x-ds-pow-response": powResponse,
 				"x-file-size": fileData.length.toString(),
 			},

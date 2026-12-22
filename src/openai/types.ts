@@ -1,3 +1,7 @@
+import type { AttachmentInput } from "../providers/types.ts";
+
+export type { AttachmentInput };
+
 // ---- Request types ----
 
 export interface ChatCompletionRequest {
@@ -9,6 +13,9 @@ export interface ChatCompletionRequest {
 	temperature?: number;
 	max_tokens?: number;
 	user?: string;
+	/** Files to attach to the conversation. `path` is read on the gateway
+	 * host; `content`+`name` is written to a temporary file by the gateway. */
+	attachments?: AttachmentInput[];
 }
 
 export type ChatMessage = SystemMessage | UserMessage | AssistantMessage | ToolMessage;

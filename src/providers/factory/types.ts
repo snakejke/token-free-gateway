@@ -1,4 +1,4 @@
-import type { ModelInfo } from "../types.ts";
+import type { ModelInfo, ResolvedAttachment } from "../types.ts";
 
 /** Static configuration shared by all API-based providers. */
 export interface ApiClientConfig {
@@ -28,4 +28,5 @@ export interface NormalizedSendParams {
 	message: string;
 	model: string;
 	signal?: AbortSignal;
+	attachments?: ResolvedAttachment[];
 }

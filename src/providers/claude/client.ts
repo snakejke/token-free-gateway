@@ -3,6 +3,8 @@
  * Sends messages to claude.ai API using Chrome browser context to bypass
  * Cloudflare bot protection, similar to ChatGPT and Kimi clients.
  */
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import type { Page } from "playwright-core";
 import { pasteText } from "../../browser/dom-input.ts";
 import { BaseApiClient } from "../factory/base-api-client.ts";
@@ -10,7 +12,7 @@ import type { ApiClientConfig, NormalizedSendParams } from "../factory/types.ts"
 import { parseCookieHeader } from "../shared/cookie-parser.ts";
 import type { EvalResult } from "../shared/eval-helpers.ts";
 import { textToStream } from "../shared/stream-helpers.ts";
-import type { StreamResult } from "../types.ts";
+import type { ResolvedAttachment, StreamResult } from "../types.ts";
 import { SessionExpiredError, withTimeout } from "../types.ts";
 import type { ClaudeWebAuth } from "./auth.ts";
 import { parseClaudeStream } from "./stream.ts";
@@ -100,6 +102,37 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 		const baseUrl = this.baseUrl;
 		const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+		// Text attachments ride the completion payload directly — the format
+		// was captured from claude.ai's own UI traffic (CDP request capture):
+		// { file_name, file_size, file_type, extracted_content, origin, file_uuid }.
+		const claudeAttachments = await Promise.all(
+			(params.attachments ?? []).map(async (att) => {
+				const data = await readFile(att.path);
+				const ext = path.extname(att.name).toLowerCase();
+				const mimeByExt: Record<string, string> = {
+					".txt": "text/plain",
+					".md": "text/markdown",
+					".json": "application/json",
+				};
+				let extractedContent: string | undefined;
+				try {
+					const decoded = new TextDecoder("utf-8", { fatal: true }).decode(data);
+					if (!decoded.includes("\0")) extractedContent = decoded;
+				} catch {
+					// binary file: no extracted_content (server-side upload would be needed)
+				}
+				return {
+					file_name: att.name,
+					file_size: data.length,
+					file_type:
+						mimeByExt[ext] ?? (extractedContent !== undefined ? "text/plain" : "application/octet-stream"),
+					...(extractedContent !== undefined ? { extracted_content: extractedContent } : {}),
+					origin: "user_upload",
+					file_uuid: crypto.randomUUID(),
+				};
+			}),
+		);
+
 		const evaluatePromise = page.evaluate(
 			async ({
 				baseUrl: apiBase,
@@ -108,6 +141,7 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 				model: mdl,
 				timezone: tz,
 				message: msg,
+				attachments: atts,
 			}) => {
 				const createUrl = org
 					? `${apiBase}/organizations/${org}/chat_conversations`
@@ -140,7 +174,7 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 						model: mdl,
 						timezone: tz,
 						rendering_mode: "messages",
-						attachments: [],
+						attachments: atts,
 						files: [],
 						locale: "en-US",
 						personalized_styles: [],
@@ -175,6 +209,7 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 				model: params.model,
 				timezone,
 				message: params.message,
+				attachments: claudeAttachments,
 			},
 		);
 		return (await withTimeout(evaluatePromise, SEND_TIMEOUT_MS, "Claude request")) as EvalResult;
@@ -191,6 +226,7 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 		message: string;
 		model?: string;
 		signal?: AbortSignal;
+		attachments?: ResolvedAttachment[];
 	}): Promise<ReadableStream<Uint8Array>> {
 		try {
 			return await this.doSendMessage(params);
@@ -211,12 +247,14 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 		message: string;
 		model?: string;
 		signal?: AbortSignal;
+		attachments?: ResolvedAttachment[];
 	}): Promise<ReadableStream<Uint8Array>> {
 		const page = await this.getPage();
 		const normalized: NormalizedSendParams = {
 			message: params.message,
 			model: params.model || this.config.defaultModel,
 			signal: params.signal,
+			attachments: params.attachments,
 		};
 		const result = await this.callApi(page, normalized);
 		if (!result.ok) {

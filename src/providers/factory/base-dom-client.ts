@@ -2,7 +2,12 @@ import type { Page } from "playwright-core";
 import type { BrowserCookie } from "../shared/cookie-parser.ts";
 import { ensurePage } from "../shared/page-lifecycle.ts";
 import { textToStream } from "../shared/stream-helpers.ts";
-import type { ModelInfo, StreamResult, WebProviderClient } from "../types.ts";
+import type {
+	ModelInfo,
+	ResolvedAttachment,
+	StreamResult,
+	WebProviderClient,
+} from "../types.ts";
 import type { DomClientConfig, NormalizedSendParams } from "./types.ts";
 
 /**
@@ -64,12 +69,14 @@ export abstract class BaseDomClient<TAuth = unknown> implements WebProviderClien
 		message: string;
 		model?: string;
 		signal?: AbortSignal;
+		attachments?: ResolvedAttachment[];
 	}): Promise<ReadableStream<Uint8Array>> {
 		const page = await this.getPage();
 		const normalized: NormalizedSendParams = {
 			message: params.message,
 			model: params.model || this.config.models[0]?.id || "default",
 			signal: params.signal,
+			attachments: params.attachments,
 		};
 
 		const text = await this.sendViaDom(page, normalized);

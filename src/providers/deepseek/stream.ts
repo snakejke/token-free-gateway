@@ -17,13 +17,18 @@ const JUNK_TOKENS = new Set([
 type SpanKind = "text" | "thinking";
 
 /**
- * Fragment types that describe the hideable reasoning span. DeepSeek announces
- * its reasoning fragment as `THINK` and the answer fragment as `RESPONSE`.
+ * Fragment types that must never reach the visible answer. DeepSeek announces
+ * its reasoning fragment as `THINK` and the answer fragment as `RESPONSE`;
+ * with web search enabled it also streams `SEARCH` fragments whose content
+ * is the model's search narration (e.g. "搜索到 16 个网页..."). Those spans
+ * belong in `reasoning_content`, not in `content` — routing them to text
+ * leaked the Chinese search summary into the answer.
  */
-const THINKING_FRAGMENT_TYPE_RE = /THINK|REASON|THOUGHT|COT|CHAIN_OF_THOUGHT/;
+const THINKING_FRAGMENT_TYPE_RE =
+	/THINK|REASON|THOUGHT|COT|CHAIN_OF_THOUGHT|SEARCH|BROWSER|TOOL_CALL/;
 
 /** `p` paths that carry the reasoning span (e.g. `response/thinking_content`). */
-const THINKING_PATH_RE = /thinking|reasoning|thought|chain_of_thought/i;
+const THINKING_PATH_RE = /thinking|reasoning|thought|chain_of_thought|search/i;
 
 /** `p` paths that carry the visible answer. */
 const FRAGMENT_CONTENT_PATH_RE = /^response\/fragments\/([^/]+)\/content$/i;
@@ -71,6 +76,12 @@ export async function parseDeepSeekStream(
 	// has to be tracked to keep reasoning out of the answer.
 	const fragmentKinds = new Map<number, SpanKind>();
 	let activeFragmentKind: SpanKind = "text";
+	// Fragment addressed by the most recent `response/fragments/<idx>/...`
+	// event. DeepSeek also addresses that fragment with relative bare paths
+	// (`{"p":"content"}`, BATCH sub-events `{"p":"content"}` under a
+	// fragments/-1 parent) — those inherit this context (live wire sample:
+	// the search-result fragment's "搜索到 N 个网页" content triplet).
+	let relativeFragmentIdx: string | null = null;
 
 	const registerFragment = (frag: unknown, activate: boolean): SpanKind => {
 		const record = frag as { id?: unknown; type?: unknown } | null;
@@ -205,10 +216,15 @@ export async function parseDeepSeekStream(
 				const pField = data.p;
 				const pStr = typeof pField === "string" ? pField : "";
 				const isAppend = data.o === "APPEND";
+				const fragCtx = pStr.match(/^response\/fragments\/([^/]+)(?:\/|$)/);
+				if (fragCtx?.[1]) relativeFragmentIdx = fragCtx[1];
 
 				// Reasoning span first: paths like `response/thinking_content`
 				// also contain the substring "content", and the fragment path
 				// `response/fragments/<id>/content` may carry either span.
+				// Pure status chatter (no user-visible text at all): drop it.
+				if (pStr.includes("search_status")) return;
+
 				if (typeof data.v === "string") {
 					const fragmentMatch = pStr.match(FRAGMENT_CONTENT_PATH_RE);
 					if (isThinkingPath(pStr) || data.type === "thinking") {
@@ -231,6 +247,17 @@ export async function parseDeepSeekStream(
 				}
 
 				if (typeof data.v === "string" && isContentPath(pStr)) {
+					// Bare relative "content" (incl. BATCH sub-events under a
+					// fragments/<idx> parent) belongs to the context fragment —
+					// route by its span instead of blindly entering the answer.
+					if (pStr === "content" && relativeFragmentIdx !== null) {
+						if (resolveFragmentKind(relativeFragmentIdx) === "thinking") {
+							pushDelta(data.v, "thinking");
+						} else {
+							pushDelta(data.v);
+						}
+						return;
+					}
 					pushDelta(data.v);
 					return;
 				}
@@ -254,18 +281,39 @@ export async function parseDeepSeekStream(
 					const query =
 						typeof searchData === "string" ? searchData : (searchData as { query?: string })?.query;
 					if (query) {
-						pushDelta(`\n> [Researching: ${query}...]\n`);
+						// Search narration is reasoning-side context, never answer text.
+						emitThinking(`[Researching: ${query}...] `);
 					}
 					return;
 				}
 
 				if (Array.isArray(data.v)) {
 					const fragmentItems = data.v as Array<Record<string, unknown>>;
+					// BATCH wrapper: {p:"response", o:"BATCH", v:[{p,o,v}, ...]} carries
+					// sub-events (including fragment APPEND announcements, e.g. the
+					// SEARCH fragment). Process each sub-event on its own so its
+					// span kind gets registered before its tokens arrive as bare
+					// deltas — otherwise search narration lands in `content`.
+					const looksLikeSubEvents = fragmentItems.some(
+						(item) => item && typeof item === "object" && "p" in item,
+					);
+					if (looksLikeSubEvents) {
+						for (const item of fragmentItems) {
+							processLine(`data: ${JSON.stringify(item)}`);
+						}
+						return;
+					}
 					const looksLikeFragments = fragmentItems.some(
 						(item) => item && typeof item === "object" && ("type" in item || "content" in item),
 					);
 					if (pStr.includes("fragments") || looksLikeFragments) {
 						for (const frag of fragmentItems) {
+							// Non-fragment payloads under a fragments/* path (e.g. the
+							// search-results SET {url,title,...}) must not register or
+							// activate a span — that reset active kind to "text" and
+							// leaked the following search narration into content.
+							if (!frag || typeof frag !== "object") continue;
+							if (!("type" in frag) && !("content" in frag) && !("id" in frag)) continue;
 							const kind = registerFragment(frag, isAppend || pStr.includes("fragments"));
 							const content = frag.content;
 							if (typeof content === "string" && content) {

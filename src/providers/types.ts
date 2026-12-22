@@ -35,6 +35,23 @@ export class ProviderApiError extends Error {
 	}
 }
 
+/** Raw attachment as accepted from API clients: either a server-side path
+ * or inline text content under a file name. */
+export interface AttachmentInput {
+	path?: string;
+	name?: string;
+	content?: string;
+}
+
+/** Attachment resolved by the gateway to a real file on disk, ready for a
+ * provider upload. `temp` files were written by the gateway and must be
+ * deleted after the request finishes. */
+export interface ResolvedAttachment {
+	path: string;
+	name: string;
+	temp?: boolean;
+}
+
 export interface WebProviderClient {
 	readonly providerId: string;
 	init(): Promise<void>;
@@ -42,6 +59,7 @@ export interface WebProviderClient {
 		message: string;
 		model?: string;
 		signal?: AbortSignal;
+		attachments?: ResolvedAttachment[];
 	}): Promise<ReadableStream<Uint8Array>>;
 	parseStream(
 		body: ReadableStream<Uint8Array>,
