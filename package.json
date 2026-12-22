@@ -9,7 +9,7 @@
 		"dev": "bun --hot index.ts",
 		"start": "bun index.ts",
 		"test": "bun test",
-		"qa": "bunx @biomejs/biome check . && bunx tsc --noEmit && bun test && jscpd --config .jscpd.json --silent src test index.ts",
+		"qa": "biome check . && bunx tsc --noEmit && bun test && jscpd --config .jscpd.json --silent src test index.ts",
 		"check": "bunx @biomejs/biome check --write .",
 		"lint": "bunx @biomejs/biome lint .",
 		"lint:fix": "bunx @biomejs/biome check --write --unsafe .",
@@ -28,7 +28,7 @@
 		"postinstall": "bun scripts/postinstall.ts"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "latest",
+		"@biomejs/biome": "2.6.11",
 		"@types/bun": "latest"
 	},
 	"peerDependencies": {
