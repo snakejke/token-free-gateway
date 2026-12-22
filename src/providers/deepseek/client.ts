@@ -58,8 +58,7 @@ interface DeepSeekChatSessionResponse {
 
 type BrowserEvalResult = { ok: true; data: unknown } | { ok: false; status: number; error: string };
 type BrowserEvalStringResult =
-	| { ok: true; data: string }
-	| { ok: false; status: number; error: string };
+	{ ok: true; data: string } | { ok: false; status: number; error: string };
 
 export class DeepSeekWebClient extends BaseApiClient<DeepSeekWebCredentials> {
 	readonly providerId = "deepseek-web";

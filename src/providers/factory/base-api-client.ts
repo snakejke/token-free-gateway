@@ -4,12 +4,7 @@ import { throwIfSessionExpired } from "../shared/error-guard.ts";
 import type { EvalResult } from "../shared/eval-helpers.ts";
 import { ensurePage } from "../shared/page-lifecycle.ts";
 import { textToStream } from "../shared/stream-helpers.ts";
-import type {
-	ModelInfo,
-	ResolvedAttachment,
-	StreamResult,
-	WebProviderClient,
-} from "../types.ts";
+import type { ModelInfo, ResolvedAttachment, StreamResult, WebProviderClient } from "../types.ts";
 import { ProviderApiError } from "../types.ts";
 import type { ApiClientConfig, NormalizedSendParams } from "./types.ts";
 

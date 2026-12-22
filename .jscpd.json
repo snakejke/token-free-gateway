@@ -1,0 +1,11 @@
+{
+  "threshold": 11,
+  "minLines": 10,
+  "minTokens": 50,
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/.git/**",
+    "**/*.min.js"
+  ]
+}

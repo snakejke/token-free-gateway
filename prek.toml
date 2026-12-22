@@ -1,0 +1,32 @@
+# prek — pre-commit слой форка token-free-gateway (структура по образцу pi-harness/translate_soj).
+#
+# Контракт:
+# - Дефолт `prek run` = `bun run qa` (biome check + tsc --noEmit + bun test + jscpd).
+# - Хуки read-only: дерево не грязнят. Bypass: `git commit --no-verify`.
+#:schema https://www.schemastore.org/prek.json
+
+fail_fast = true
+
+[priorities]
+checks = 10
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "check-yaml", priority = "checks" },
+  { id = "check-toml", priority = "checks" },
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "bun-qa",
+    priority = "checks",
+    name = "bun run qa (biome + tsc + tests + jscpd)",
+    entry = "bun run qa",
+    language = "system",
+    pass_filenames = false,
+    always_run = true,
+  },
+]

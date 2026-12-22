@@ -1,6 +1,6 @@
 import type { Page } from "playwright-core";
 import { pasteText } from "../../browser/dom-input.ts";
-import { domToMarkdown, type DomTreeNode } from "../../browser/dom-markdown.ts";
+import { type DomTreeNode, domToMarkdown } from "../../browser/dom-markdown.ts";
 import { BaseDomClient } from "../factory/base-dom-client.ts";
 import type { DomClientConfig, NormalizedSendParams } from "../factory/types.ts";
 import { parseCookieHeader } from "../shared/cookie-parser.ts";
@@ -77,8 +77,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		await page.waitForLoadState("load", { timeout: 60_000 }).catch(() => {});
 		await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
 
-		const inputHandle = await this.waitForEditor(page, deadline, throwIfAborted);
-		void inputHandle;
+		await this.waitForEditor(page, deadline, throwIfAborted);
 		// NOTE (2026-12-22 live evidence): forcing High made even a trivial
 		// "Reply OK" prompt exceed the 300s gateway timeout (Neon+High thinks
 		// for minutes before the first token), while the account default
@@ -89,9 +88,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		let beforeCount = 0;
 		for (let attempt = 0; attempt < 20; attempt++) {
 			try {
-				beforeCount = await page.evaluate(
-					() => document.querySelectorAll("model-response").length,
-				);
+				beforeCount = await page.evaluate(() => document.querySelectorAll("model-response").length);
 				break;
 			} catch {
 				// Navigation in flight (Gemini redirects /app to the account
@@ -124,7 +121,6 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		// STABLE_READS consecutive polls after generation stopped.
 		let lastMarkdown = "";
 		let stableReads = 0;
-		let idleReads = 0;
 		let sawNewResponse = false;
 		let generationStarted = false;
 
@@ -133,61 +129,65 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			let snapshot: GeminiSnapshot | null;
 			try {
 				snapshot = await page.evaluate((): GeminiSnapshot | null => {
-				const isVisible = (el: Element): boolean => {
-					const node = el as HTMLElement;
-					return node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
-				};
-
-				const serialize = (node: Node): DomTreeNode | null => {
-					if (node.nodeType === Node.TEXT_NODE) {
-						return { tag: "#text", text: node.textContent ?? "" };
-					}
-					if (node.nodeType !== Node.ELEMENT_NODE) return null;
-					const el = node as Element;
-					const attrs: Record<string, string> = {};
-					for (const attr of Array.from(el.attributes ?? [])) {
-						if (
-							attr.name === "class" ||
-							attr.name === "href" ||
-							attr.name === "aria-label" ||
-							attr.name === "data-language" ||
-							attr.name === "data-lang" ||
-							attr.name.startsWith("data-")
-						) {
-							attrs[attr.name] = attr.value;
-						}
-					}
-					return {
-						tag: el.tagName.toLowerCase(),
-						attrs,
-						children: Array.from(el.childNodes).map(serialize).filter((c) => c !== null),
+					const isVisible = (el: Element): boolean => {
+						const node = el as HTMLElement;
+						return (
+							node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden"
+						);
 					};
-				};
 
-				const responses = Array.from(document.querySelectorAll("model-response"));
-				const last = responses[responses.length - 1] ?? null;
-				const stopVisible = Array.from(
-					document.querySelectorAll('button[aria-label*="Stop"]'),
-				).some(isVisible);
-				// surf-cli's in-page poll: generation in progress iff an Angular
-				// loading indicator is present in the DOM.
-				const loading = Array.from(
-					document.querySelectorAll('mat-progress-bar, .loading-indicator, message-loading'),
-				).some(isVisible);
+					const serialize = (node: Node): DomTreeNode | null => {
+						if (node.nodeType === Node.TEXT_NODE) {
+							return { tag: "#text", text: node.textContent ?? "" };
+						}
+						if (node.nodeType !== Node.ELEMENT_NODE) return null;
+						const el = node as Element;
+						const attrs: Record<string, string> = {};
+						for (const attr of Array.from(el.attributes ?? [])) {
+							if (
+								attr.name === "class" ||
+								attr.name === "href" ||
+								attr.name === "aria-label" ||
+								attr.name === "data-language" ||
+								attr.name === "data-lang" ||
+								attr.name.startsWith("data-")
+							) {
+								attrs[attr.name] = attr.value;
+							}
+						}
+						return {
+							tag: el.tagName.toLowerCase(),
+							attrs,
+							children: Array.from(el.childNodes)
+								.map(serialize)
+								.filter((c) => c !== null),
+						};
+					};
 
-				let doneButtons = false;
-				let lastTree: DomTreeNode | null = null;
-				if (last) {
-					const buttons = Array.from(last.querySelectorAll("button"));
-					doneButtons = buttons.some((btn) => {
-						const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`;
-						return /copy|good response|bad response/i.test(label);
-					});
-					const content = last.querySelector("message-content") ?? last;
-					lastTree = serialize(content);
-				}
+					const responses = Array.from(document.querySelectorAll("model-response"));
+					const last = responses[responses.length - 1] ?? null;
+					const stopVisible = Array.from(
+						document.querySelectorAll('button[aria-label*="Stop"]'),
+					).some(isVisible);
+					// surf-cli's in-page poll: generation in progress iff an Angular
+					// loading indicator is present in the DOM.
+					const loading = Array.from(
+						document.querySelectorAll("mat-progress-bar, .loading-indicator, message-loading"),
+					).some(isVisible);
 
-				return { count: responses.length, stopVisible, loading, doneButtons, lastTree };
+					let doneButtons = false;
+					let lastTree: DomTreeNode | null = null;
+					if (last) {
+						const buttons = Array.from(last.querySelectorAll("button"));
+						doneButtons = buttons.some((btn) => {
+							const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`;
+							return /copy|good response|bad response/i.test(label);
+						});
+						const content = last.querySelector("message-content") ?? last;
+						lastTree = serialize(content);
+					}
+
+					return { count: responses.length, stopVisible, loading, doneButtons, lastTree };
 				});
 			} catch {
 				// Transient navigation (execution context destroyed): Gemini
@@ -202,12 +202,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			}
 			// If generation never started (send click landed before hydration),
 			// re-click Send once while the prompt is still in the editor.
-			if (
-				snapshot &&
-				!resendTried &&
-				!generationStarted &&
-				Date.now() - sentAt > 12_000
-			) {
+			if (snapshot && !resendTried && !generationStarted && Date.now() - sentAt > 12_000) {
 				resendTried = true;
 				if (await this.editorContains(page, params.message)) {
 					console.warn("[GeminiWebClient] generation did not start in 12s, re-clicking Send");
@@ -232,7 +227,6 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 				// Also NOT gated on doneButtons: the code-block header's Copy
 				// button appears while code is still streaming, and exiting
 				// then truncates code answers. Require text stability instead.
-				idleReads = !snapshot.loading && lastMarkdown ? idleReads + 1 : 0;
 				if (lastMarkdown && !snapshot.loading && stableReads >= STABLE_READS) {
 					break;
 				}
@@ -275,7 +269,9 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			await picker.click({ timeout: 10_000 });
 			const thinkingItem = page.locator('[role="menuitem"]:has-text("Thinking level")').first();
 			await thinkingItem.waitFor({ state: "visible", timeout: 10_000 });
-			await thinkingItem.click({ timeout: 5_000 }).catch(() => thinkingItem.hover({ timeout: 5_000 }));
+			await thinkingItem
+				.click({ timeout: 5_000 })
+				.catch(() => thinkingItem.hover({ timeout: 5_000 }));
 			const highItem = page.locator('[role="menuitemradio"]:has-text("High")').first();
 			await highItem.waitFor({ state: "visible", timeout: 10_000 });
 			await highItem.click({ timeout: 10_000 });
@@ -293,9 +289,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			try {
 				const handle = await page.$(sel);
 				if (handle && (await handle.isVisible().catch(() => false))) return handle;
-			} catch {
-				continue;
-			}
+			} catch {}
 		}
 		return null;
 	}
@@ -304,7 +298,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		return page
 			.evaluate(() => {
 				const els = document.querySelectorAll(
-					'mat-progress-bar, .loading-indicator, message-loading',
+					"mat-progress-bar, .loading-indicator, message-loading",
 				);
 				return Array.from(els).some((el) => (el as HTMLElement).getClientRects().length > 0);
 			})
@@ -355,7 +349,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const editor = await this.freshEditor(page);
 			if (!editor) continue;
-			const inserted = await editor
+			await editor
 				.evaluate((el: Element, text: string) => {
 					const node = el as HTMLElement;
 					node.focus();
@@ -367,30 +361,29 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 					}
 				}, message)
 				.catch(() => false);
-			void inserted;
 			if (await this.editorContains(page, message)) return true;
 			await editor.click().catch(() => {});
 			await pasteText(page, message, editor).catch(() => {});
 			if (await this.editorContains(page, message)) return true;
 		}
 		return false;
-		}
+	}
 
 	private async editorContains(page: Page, message: string): Promise<boolean> {
 		const probe = message.trim().slice(0, 40);
 		if (!probe) return true;
 		try {
 			return await page.evaluate((needle: string) => {
-			const editor =
-				document.querySelector('[contenteditable="true"]') ??
-				document.querySelector('div[role="textbox"]') ??
-				document.querySelector("textarea");
-			if (!editor) return false;
-			const text =
-				(editor as HTMLTextAreaElement).value ??
-				(editor as HTMLElement).innerText ??
-				editor.textContent ??
-				"";
+				const editor =
+					document.querySelector('[contenteditable="true"]') ??
+					document.querySelector('div[role="textbox"]') ??
+					document.querySelector("textarea");
+				if (!editor) return false;
+				const text =
+					(editor as HTMLTextAreaElement).value ??
+					(editor as HTMLElement).innerText ??
+					editor.textContent ??
+					"";
 				return text.includes(needle);
 			}, probe);
 		} catch {
@@ -452,18 +445,21 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			let attached = false;
 			while (Date.now() < chipDeadline) {
 				throwIfAborted();
-				attached = await page.evaluate((needles: string[]) => {
-					const bodyText = document.body.innerText;
-					if (needles.some((n) => n && bodyText.includes(n))) return true;
-					// Chip close buttons read e.g. "close AGENTS" (stem only, no
-					// extension) — match against the stem too.
-					const labels = Array.from(
-						document.querySelectorAll('button[aria-label*="close" i]'),
-					).map((btn) => (btn.getAttribute("aria-label") ?? "").toLowerCase());
-					return needles.some(
-						(n) => n && labels.some((label) => label.includes(n.toLowerCase())),
-					);
-				}, [att.name, att.name.replace(/\.[^.]+$/, "")]);
+				attached = await page.evaluate(
+					(needles: string[]) => {
+						const bodyText = document.body.innerText;
+						if (needles.some((n) => n && bodyText.includes(n))) return true;
+						// Chip close buttons read e.g. "close AGENTS" (stem only, no
+						// extension) — match against the stem too.
+						const labels = Array.from(
+							document.querySelectorAll('button[aria-label*="close" i]'),
+						).map((btn) => (btn.getAttribute("aria-label") ?? "").toLowerCase());
+						return needles.some(
+							(n) => n && labels.some((label) => label.includes(n.toLowerCase())),
+						);
+					},
+					[att.name, att.name.replace(/\.[^.]+$/, "")],
+				);
 				if (attached) break;
 				await delay(500);
 			}

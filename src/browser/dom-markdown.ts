@@ -110,7 +110,9 @@ function detectLanguage(node: DomTreeNode): string {
 
 	// language-* class may sit on <pre> or a wrapper instead of <code>.
 	const anyClassLang = findFirst(node, (n) => /language-[\w+#.-]+/.test(classAttr(n)));
-	const anyLang = anyClassLang ? classAttr(anyClassLang).match(/language-([\w+#.-]+)/i)?.[1] : undefined;
+	const anyLang = anyClassLang
+		? classAttr(anyClassLang).match(/language-([\w+#.-]+)/i)?.[1]
+		: undefined;
 	if (anyLang) return anyLang.toLowerCase();
 
 	// Gemini <code-block> renders a small header with the language label
@@ -269,9 +271,7 @@ function renderTable(node: DomTreeNode): string {
 			if (tag === "tr") {
 				const cells = (child.children ?? [])
 					.filter((c) => tagOf(c) === "th" || tagOf(c) === "td")
-					.map((c) =>
-						renderInlineChildren(c).replace(/\s+/g, " ").replace(/\|/g, "\\|").trim(),
-					);
+					.map((c) => renderInlineChildren(c).replace(/\s+/g, " ").replace(/\|/g, "\\|").trim());
 				if (cells.length) rows.push(cells);
 			} else if (tag === "thead" || tag === "tbody" || tag === "tfoot") {
 				collectRows(child);
@@ -307,7 +307,9 @@ function renderBlock(node: DomTreeNode): string {
 	switch (tag) {
 		case "p": {
 			if (isUiLeaf(node)) return "";
-			return renderInlineChildren(node).trim().replace(/[ \t]{2,}/g, " ");
+			return renderInlineChildren(node)
+				.trim()
+				.replace(/[ \t]{2,}/g, " ");
 		}
 		case "hr":
 			return "---";
@@ -360,7 +362,8 @@ function renderContainer(node: DomTreeNode): string {
 
 /** Convert a serialized DOM subtree to Markdown. */
 export function domToMarkdown(root: DomTreeNode): string {
-	const rendered = isBlockNode(root) || isCodeBlockNode(root) ? renderBlock(root) : renderContainer(root);
+	const rendered =
+		isBlockNode(root) || isCodeBlockNode(root) ? renderBlock(root) : renderContainer(root);
 	return rendered
 		.replace(/\r\n/g, "\n")
 		.replace(/[ \t]+$/gm, "")

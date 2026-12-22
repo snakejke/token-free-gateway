@@ -1,7 +1,6 @@
 /** Discriminated result returned from `page.evaluate` fetch wrappers. */
 export type EvalResult<T = string> =
-	| { ok: true; data: T }
-	| { ok: false; status: number; error: string };
+	{ ok: true; data: T } | { ok: false; status: number; error: string };
 
 /**
  * Race an evaluate promise against a wall-clock timeout on the Node

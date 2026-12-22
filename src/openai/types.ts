@@ -58,10 +58,7 @@ export interface ToolDefinition {
 }
 
 export type ToolChoice =
-	| "none"
-	| "auto"
-	| "required"
-	| { type: "function"; function: { name: string } };
+	"none" | "auto" | "required" | { type: "function"; function: { name: string } };
 
 // ---- Response types (non-streaming) ----
 

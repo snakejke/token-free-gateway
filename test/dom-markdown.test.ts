@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { domToMarkdown, type DomTreeNode } from "../src/browser/dom-markdown.ts";
+import { type DomTreeNode, domToMarkdown } from "../src/browser/dom-markdown.ts";
 
 const tx = (text: string): DomTreeNode => ({ tag: "#text", text });
 const el = (
@@ -45,9 +45,7 @@ describe("domToMarkdown", () => {
 		);
 		expect(md).toBe("- первый\n- второй\n  - вложенный\n  - ещё\n- третий");
 
-		const ordered = domToMarkdown(
-			el("ol", [el("li", ["шаг один"]), el("li", ["шаг два"])]),
-		);
+		const ordered = domToMarkdown(el("ol", [el("li", ["шаг один"]), el("li", ["шаг два"])]));
 		expect(ordered).toBe("1. шаг один\n2. шаг два");
 	});
 
@@ -61,9 +59,7 @@ describe("domToMarkdown", () => {
 				]),
 			]),
 		);
-		expect(md).toBe(
-			"| Имя | Значение |\n| --- | --- |\n| a \\| b | 1 |\n| c | 2 |",
-		);
+		expect(md).toBe("| Имя | Значение |\n| --- | --- |\n| a \\| b | 1 |\n| c | 2 |");
 	});
 
 	test("Gemini <code-block> with language header and UI buttons", () => {
@@ -90,10 +86,8 @@ describe("domToMarkdown", () => {
 	});
 
 	test("pre/code with language class keeps Bash code verbatim", () => {
-		const bashCode = '#!/usr/bin/env bash\nprintf \'привет\\n\' > "файл.txt"';
-		const md = domToMarkdown(
-			el("pre", [el("code", [bashCode], { class: "language-bash" })]),
-		);
+		const bashCode = "#!/usr/bin/env bash\nprintf 'привет\\n' > \"файл.txt\"";
+		const md = domToMarkdown(el("pre", [el("code", [bashCode], { class: "language-bash" })]));
 		expect(md).toBe(`\`\`\`bash\n${bashCode}\n\`\`\``);
 	});
 
@@ -120,20 +114,17 @@ describe("domToMarkdown", () => {
 				el("p", [
 					el("code-block", [
 						el("div", [el("span", ["Nim"]), el("button", ["Copy code"])]),
-						el("pre", [el("code", ["echo \"hello\""])]),
+						el("pre", [el("code", ['echo "hello"'])]),
 					]),
 				]),
 			]),
 		);
-		expect(md).toBe("```nim\necho \"hello\"\n```");
+		expect(md).toBe('```nim\necho "hello"\n```');
 	});
 
 	test("blockquote and bare inline container", () => {
 		const md = domToMarkdown(
-			el("div", [
-				el("blockquote", [el("p", ["цитата"])]),
-				el("span", ["свободный текст"]),
-			]),
+			el("div", [el("blockquote", [el("p", ["цитата"])]), el("span", ["свободный текст"])]),
 		);
 		expect(md).toBe("> цитата\n\nсвободный текст");
 	});

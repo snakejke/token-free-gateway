@@ -2,12 +2,7 @@ import type { Page } from "playwright-core";
 import type { BrowserCookie } from "../shared/cookie-parser.ts";
 import { ensurePage } from "../shared/page-lifecycle.ts";
 import { textToStream } from "../shared/stream-helpers.ts";
-import type {
-	ModelInfo,
-	ResolvedAttachment,
-	StreamResult,
-	WebProviderClient,
-} from "../types.ts";
+import type { ModelInfo, ResolvedAttachment, StreamResult, WebProviderClient } from "../types.ts";
 import type { DomClientConfig, NormalizedSendParams } from "./types.ts";
 
 /**

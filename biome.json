@@ -20,15 +20,27 @@
 			"complexity": {
 				"noExcessiveCognitiveComplexity": "off"
 			},
+			"correctness": {
+				"noUnusedVariables": "error",
+				"noUnusedImports": "error"
+			},
 			"style": {
 				"noNonNullAssertion": "off"
 			},
 			"suspicious": {
-				"noExplicitAny": "off"
+				"noExplicitAny": "warn"
 			}
 		}
 	},
 	"files": {
-		"includes": ["**", "!**/node_modules", "!**/dist", "!**/*.lock", "!**/coverage"]
+		"includes": [
+			"src/**/*.ts",
+			"test/**/*.ts",
+			"index.ts",
+			"scripts/**/*.ts",
+			"!**/node_modules",
+			"!**/dist",
+			"!**/coverage"
+		]
 	}
 }

@@ -2,11 +2,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { evictProviderClient } from "../providers/registry.ts";
-import type {
-	AttachmentInput,
-	ResolvedAttachment,
-	WebProviderClient,
-} from "../providers/types.ts";
+import type { AttachmentInput, ResolvedAttachment, WebProviderClient } from "../providers/types.ts";
 import { ProviderApiError, SessionExpiredError } from "../providers/types.ts";
 import { buildPromptFromMessages, parseToolResponse } from "../tool-calling/converter.ts";
 import { makeChunk, sseDone, sseEvent, sseHeaders } from "./sse.ts";
@@ -32,9 +28,7 @@ function generateId(): string {
  * `path` entries are validated on the gateway host, `content`+`name`
  * entries are written to a temp file (marked `temp` for cleanup).
  */
-async function resolveAttachments(
-	inputs?: AttachmentInput[],
-): Promise<ResolvedAttachment[]> {
+async function resolveAttachments(inputs?: AttachmentInput[]): Promise<ResolvedAttachment[]> {
 	if (!inputs?.length) return [];
 	const resolved: ResolvedAttachment[] = [];
 	try {

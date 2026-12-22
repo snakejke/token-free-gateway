@@ -125,7 +125,8 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 					file_name: att.name,
 					file_size: data.length,
 					file_type:
-						mimeByExt[ext] ?? (extractedContent !== undefined ? "text/plain" : "application/octet-stream"),
+						mimeByExt[ext] ??
+						(extractedContent !== undefined ? "text/plain" : "application/octet-stream"),
 					...(extractedContent !== undefined ? { extracted_content: extractedContent } : {}),
 					origin: "user_upload",
 					file_uuid: crypto.randomUUID(),

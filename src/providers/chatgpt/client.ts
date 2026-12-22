@@ -40,7 +40,6 @@ export class ChatGPTWebClient extends BaseApiClient<ChatGPTWebAuth> {
 		],
 	};
 
-	private accessToken: string;
 	private cookie: string;
 	private conversationId: string | undefined;
 	private parentMessageId: string | undefined;
@@ -49,7 +48,6 @@ export class ChatGPTWebClient extends BaseApiClient<ChatGPTWebAuth> {
 
 	constructor(auth: ChatGPTWebAuth) {
 		super(auth);
-		this.accessToken = auth.accessToken;
 		this.cookie = auth.cookie || `__Secure-next-auth.session-token=${auth.accessToken}`;
 	}
 
