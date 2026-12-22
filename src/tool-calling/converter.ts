@@ -67,7 +67,10 @@ function formatMessage(msg: ChatMessage): string | null {
 			return `System: ${msg.content}`;
 
 		case "user":
-			return `Human: ${extractTextContent(msg.content)}`;
+			// No role prefix: the prompt sent to web providers must be the
+			// user's text as-is (a "Human: " prefix leaked into echoes and
+			// reasoning, and is not part of any system prompt).
+			return extractTextContent(msg.content);
 
 		case "assistant":
 			return formatAssistantMsg(msg as AssistantMessage);

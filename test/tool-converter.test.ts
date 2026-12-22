@@ -82,7 +82,7 @@ describe("buildPromptFromMessages", () => {
 	test("builds prompt from simple user message", () => {
 		const messages: ChatMessage[] = [{ role: "user", content: "Hello" }];
 		const { prompt, hasTools } = buildPromptFromMessages(messages);
-		expect(prompt).toContain("Human: Hello");
+		expect(prompt).toBe("Hello");
 		expect(hasTools).toBe(false);
 	});
 
@@ -128,7 +128,8 @@ describe("buildPromptFromMessages", () => {
 		];
 		const { prompt } = buildPromptFromMessages(messages);
 		expect(prompt).toContain("System: You are a helpful assistant");
-		expect(prompt).toContain("Human: Hi");
+		expect(prompt).not.toContain("Human:");
+		expect(prompt).toContain("\n\nHi");
 	});
 
 	test("handles multi-turn tool calling conversation", () => {
