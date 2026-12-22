@@ -13,6 +13,8 @@ export interface GatewayConfig {
 	 * tried in order). Empty → auto-discover a think-able model from the account.
 	 */
 	chatgptThinkModel: string;
+	/** Gemini thinking level applied per request: "high" forces High in the picker. */
+	geminiThinkingLevel: "high" | "default";
 }
 
 interface ConfigFile {
@@ -21,6 +23,7 @@ interface ConfigFile {
 	cdpUrl?: string;
 	requestTimeoutSec?: number;
 	chatgptThinkModel?: string;
+	geminiThinkingLevel?: string;
 }
 
 const DEFAULTS: Required<ConfigFile> = {
@@ -29,6 +32,7 @@ const DEFAULTS: Required<ConfigFile> = {
 	cdpUrl: "http://127.0.0.1:9222",
 	requestTimeoutSec: 300,
 	chatgptThinkModel: "",
+	geminiThinkingLevel: "default",
 };
 
 export const CONFIG_FILE_PATH = join(homedir(), ".token-free-gateway", "config.json");
@@ -100,5 +104,13 @@ export function loadConfig(): GatewayConfig {
 		),
 		chatgptThinkModel:
 			process.env.TFG_CHATGPT_THINK_MODEL ?? file.chatgptThinkModel ?? DEFAULTS.chatgptThinkModel,
+		geminiThinkingLevel:
+			process.env.TFG_GEMINI_THINKING_HIGH === "1"
+				? "high"
+				: process.env.TFG_GEMINI_THINKING_HIGH === "0"
+					? "default"
+					: file.geminiThinkingLevel === "high"
+						? "high"
+						: "default",
 	};
 }

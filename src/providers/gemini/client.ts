@@ -1,6 +1,7 @@
 import type { Page } from "playwright-core";
 import { pasteText } from "../../browser/dom-input.ts";
 import { type DomTreeNode, domToMarkdown } from "../../browser/dom-markdown.ts";
+import { loadConfig } from "../../config.ts";
 import { BaseDomClient } from "../factory/base-dom-client.ts";
 import type { DomClientConfig, NormalizedSendParams } from "../factory/types.ts";
 import { parseCookieHeader } from "../shared/cookie-parser.ts";
@@ -30,6 +31,8 @@ interface GeminiSnapshot {
 	stopVisible: boolean;
 	/** Angular loading indicators (surf-cli's generation-in-progress signal). */
 	loading: boolean;
+	/** Which loading selector matched (phase diagnostics), null when idle. */
+	loadingSel: string | null;
 	doneButtons: boolean;
 	lastTree: DomTreeNode | null;
 }
@@ -56,6 +59,9 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 	}
 
 	protected async sendViaDom(page: Page, params: NormalizedSendParams): Promise<string> {
+		const t0 = Date.now();
+		const phase = (name: string, extra = "") =>
+			console.log(`[GeminiPhase] ${name} +${Date.now() - t0}ms${extra ? ` ${extra}` : ""}`);
 		const deadline = Date.now() + (this.config.maxWaitMs ?? 300_000);
 		const throwIfAborted = () => {
 			if (params.signal?.aborted) throw new Error("gemini-web request aborted");
@@ -75,15 +81,32 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			: GEMINI_NEW_CHAT_URL;
 		await page.goto(newChatUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
 		await page.waitForLoadState("load", { timeout: 60_000 }).catch(() => {});
-		await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+		// Short networkidle grace only: Gemini keeps sockets open, so the full
+		// networkidle wait burned ~15s per request in phase logs. Hydration is
+		// still gated properly by waitForEditor (readyState + stable polls).
+		await page.waitForLoadState("networkidle", { timeout: 3_000 }).catch(() => {});
+		phase("nav-done", `url=${page.url()}`);
 
 		await this.waitForEditor(page, deadline, throwIfAborted);
-		// NOTE (2026-12-22 live evidence): forcing High made even a trivial
-		// "Reply OK" prompt exceed the 300s gateway timeout (Neon+High thinks
-		// for minutes before the first token), while the account default
-		// answered the same prompt in ~8s. High stays available via env.
-		if (process.env.TFG_GEMINI_THINKING_HIGH === "1") {
+		phase("editor-ready");
+		// Thinking level: config.json geminiThinkingLevel (env TFG_GEMINI_THINKING_HIGH
+		// overrides). NOTE (2026-12-22 live evidence): forcing High made even a trivial
+		// "Reply OK" prompt exceed the 300s gateway timeout, while the account default
+		// answered in ~8s — the [GeminiPhase] logs exist to find which phase eats the
+		// time in High mode (picker menu stuck? Send missed? eternal loading selector?).
+		const wantHigh = loadConfig().geminiThinkingLevel === "high";
+		phase("thinking-before", `label=${await this.thinkingLabel(page)} wantHigh=${wantHigh}`);
+		if (wantHigh) {
 			await this.ensureThinkingHigh(page);
+			const menuVisible = await page
+				.evaluate(
+					() =>
+						Array.from(document.querySelectorAll('[role="menu"]')).filter(
+							(el) => (el as HTMLElement).getClientRects().length > 0,
+						).length,
+				)
+				.catch(() => -1);
+			phase("thinking-after", `label=${await this.thinkingLabel(page)} menuVisible=${menuVisible}`);
 		}
 		let beforeCount = 0;
 		for (let attempt = 0; attempt < 20; attempt++) {
@@ -100,6 +123,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		// Attach files (if any) before typing, via the real file chooser.
 		if (params.attachments?.length) {
 			await this.uploadAttachments(page, params.attachments, deadline, throwIfAborted);
+			phase("upload-done", `files=${params.attachments.length}`);
 		}
 
 		// Type into a *freshly queried* editor (handles go stale across the
@@ -109,11 +133,13 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		if (!(await this.typePrompt(page, params.message))) {
 			throw new Error("Gemini: prompt text did not reach the editor");
 		}
+		phase("typed", `len=${params.message.length}`);
 
 		// 2. Submit via the visible Send button; Enter only as a fallback.
 		const sentAt = Date.now();
 		let resendTried = false;
 		await this.clickSend(page);
+		phase("sent");
 
 		// 3. Honest completion polling (no early return on the thinking phase):
 		// done = new model-response exists, no Stop button, and either the
@@ -123,9 +149,12 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		let stableReads = 0;
 		let sawNewResponse = false;
 		let generationStarted = false;
+		let pollCount = 0;
+		let lastPollLog = 0;
 
 		while (Date.now() < deadline) {
 			throwIfAborted();
+			pollCount++;
 			let snapshot: GeminiSnapshot | null;
 			try {
 				snapshot = await page.evaluate((): GeminiSnapshot | null => {
@@ -171,9 +200,14 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 					).some(isVisible);
 					// surf-cli's in-page poll: generation in progress iff an Angular
 					// loading indicator is present in the DOM.
-					const loading = Array.from(
-						document.querySelectorAll("mat-progress-bar, .loading-indicator, message-loading"),
-					).some(isVisible);
+					let loadingSel: string | null = null;
+					for (const sel of ["mat-progress-bar", ".loading-indicator", "message-loading"]) {
+						if (Array.from(document.querySelectorAll(sel)).some(isVisible)) {
+							loadingSel = sel;
+							break;
+						}
+					}
+					const loading = loadingSel !== null;
 
 					let doneButtons = false;
 					let lastTree: DomTreeNode | null = null;
@@ -187,7 +221,14 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 						lastTree = serialize(content);
 					}
 
-					return { count: responses.length, stopVisible, loading, doneButtons, lastTree };
+					return {
+						count: responses.length,
+						stopVisible,
+						loading,
+						loadingSel,
+						doneButtons,
+						lastTree,
+					};
 				});
 			} catch {
 				// Transient navigation (execution context destroyed): Gemini
@@ -197,6 +238,13 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 				continue;
 			}
 
+			if (Date.now() - lastPollLog >= 5000) {
+				lastPollLog = Date.now();
+				phase(
+					"poll",
+					`count=${pollCount} loading=${snapshot?.loading ?? "eval-failed"} stop=${snapshot?.stopVisible ?? "?"} mdLen=${lastMarkdown.length} stable=${stableReads} activeLoadingSel=${snapshot?.loadingSel ?? "none"} responses=${snapshot?.count ?? "?"}`,
+				);
+			}
 			if (snapshot && (snapshot.stopVisible || snapshot.loading || snapshot.count > beforeCount)) {
 				generationStarted = true;
 			}
@@ -228,6 +276,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 				// button appears while code is still streaming, and exiting
 				// then truncates code answers. Require text stability instead.
 				if (lastMarkdown && !snapshot.loading && stableReads >= STABLE_READS) {
+					phase("done", `mdLen=${lastMarkdown.length} polls=${pollCount}`);
 					break;
 				}
 			}
@@ -259,6 +308,17 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 	 * ("Open mode picker, currently Neon High"), so this is a no-op once set.
 	 * Best-effort: any failure is logged and the request proceeds.
 	 */
+	/** Current mode-picker aria-label (advertises model + thinking level), for phase logs. */
+	private async thinkingLabel(page: Page): Promise<string> {
+		try {
+			const picker = page.locator('button[aria-label*="mode picker" i]').first();
+			if ((await picker.count()) === 0) return "no-picker";
+			return (await picker.getAttribute("aria-label")) ?? "no-label";
+		} catch {
+			return "unavailable";
+		}
+	}
+
 	private async ensureThinkingHigh(page: Page): Promise<void> {
 		try {
 			const picker = page.locator('button[aria-label*="mode picker" i]').first();
@@ -276,6 +336,10 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			await highItem.waitFor({ state: "visible", timeout: 10_000 });
 			await highItem.click({ timeout: 10_000 });
 			await page.waitForTimeout(800);
+			// Phase logs showed the picker menu still open afterwards
+			// (menuVisible=1) — close it so it cannot overlay the composer.
+			await page.keyboard.press("Escape").catch(() => {});
+			await page.waitForTimeout(300);
 			console.log("[GeminiWebClient] thinking level set to High");
 		} catch (err) {
 			console.warn(`[GeminiWebClient] could not set thinking level High: ${String(err)}`);
