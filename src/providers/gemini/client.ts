@@ -45,9 +45,10 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 		startUrl: GEMINI_NEW_CHAT_URL,
 		cookieDomain: ".google.com",
 		models: [
-			{ id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite" },
-			{ id: "gemini-3.6-flash", name: "Gemini 3.6 Flash" },
-			{ id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
+			{ id: "gemini", name: "Gemini (active UI mode)" },
+			{ id: "gemini-neon", name: "Gemini Neon" },
+			{ id: "gemini-helium", name: "Gemini Helium" },
+			{ id: "gemini-auto", name: "Gemini Auto" },
 		],
 		pollIntervalMs: POLL_INTERVAL_MS,
 		// tied to the gateway route timeout so raising requestTimeoutSec
@@ -91,6 +92,12 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 
 		await this.waitForEditor(page, deadline, throwIfAborted);
 		phase("editor-ready");
+		// UI mode from the requested model id ("gemini" = leave mode untouched).
+		// Runs before the thinking-level step, which reopens the same picker.
+		const modeAfter = await this.ensureMode(page, params.model);
+		if (modeAfter !== null) {
+			phase("mode-after", `model=${params.model} label=${modeAfter}`);
+		}
 		// Thinking level: config.json geminiThinkingLevel (env TFG_GEMINI_THINKING_HIGH
 		// overrides). NOTE (2026-12-22 live evidence): forcing High made even a trivial
 		// "Reply OK" prompt exceed the 300s gateway timeout, while the account default
@@ -318,6 +325,41 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 			return (await picker.getAttribute("aria-label")) ?? "no-label";
 		} catch {
 			return "unavailable";
+		}
+	}
+
+	/**
+	 * Best-effort: switch the picker mode (Neon/Helium/Auto) for the explicit
+	 * mode model ids (gemini-neon/-helium/-auto). Plain "gemini" leaves the
+	 * account's active UI mode untouched. Returns the picker aria-label after
+	 * the attempt, or null when the model id carries no mode. Never throws.
+	 */
+	private async ensureMode(page: Page, modelId: string): Promise<string | null> {
+		const modeByModel: Record<string, string> = {
+			"gemini-neon": "Neon",
+			"gemini-helium": "Helium",
+			"gemini-auto": "Auto",
+		};
+		const mode = modeByModel[modelId];
+		if (!mode) return null;
+		try {
+			const picker = page.locator('button[aria-label*="mode picker" i]').first();
+			if ((await picker.count()) === 0) return "no-picker";
+			const label = (await picker.getAttribute("aria-label")) ?? "";
+			if (!label.includes(mode)) {
+				await picker.click({ timeout: 10_000 });
+				const item = page.locator(`[role="menuitemradio"]:has-text("${mode}")`).first();
+				await item.waitFor({ state: "visible", timeout: 10_000 });
+				await item.click({ timeout: 10_000 });
+				await page.waitForTimeout(800);
+				await page.keyboard.press("Escape").catch(() => {});
+				await page.waitForTimeout(300);
+			}
+			return (await picker.getAttribute("aria-label")) ?? label;
+		} catch (err) {
+			console.warn(`[GeminiWebClient] could not set mode ${mode}: ${String(err)}`);
+			await page.keyboard.press("Escape").catch(() => {});
+			return this.thinkingLabel(page);
 		}
 	}
 
