@@ -1,3 +1,4 @@
+import { forEachSseLine } from "../shared/stream-helpers.ts";
 import type { StreamResult } from "../types.ts";
 
 const JUNK_TOKENS = new Set([
@@ -59,9 +60,6 @@ export async function parseDeepSeekStream(
 	onDelta?: (delta: string) => void,
 	onParentMessageId?: (id: string | number) => void,
 ): Promise<StreamResult> {
-	const reader = body.getReader();
-	const decoder = new TextDecoder();
-	let buffer = "";
 	let text = "";
 	let thinkingText = "";
 
@@ -389,28 +387,12 @@ export async function parseDeepSeekStream(
 		}
 	};
 
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) {
-				if (buffer.trim()) processLine(buffer.trim());
-				if (tagBuffer) {
-					if ((currentMode as string) === "thinking") emitThinking(tagBuffer);
-					else emitText(tagBuffer);
-					tagBuffer = "";
-				}
-				break;
-			}
-			const chunk = decoder.decode(value, { stream: true });
-			const combined = buffer + chunk;
-			const parts = combined.split("\n");
-			buffer = parts.pop() || "";
-			for (const part of parts) {
-				processLine(part.trim());
-			}
-		}
-	} finally {
-		reader.releaseLock();
+	await forEachSseLine(body, processLine);
+
+	if (tagBuffer) {
+		if ((currentMode as string) === "thinking") emitThinking(tagBuffer);
+		else emitText(tagBuffer);
+		tagBuffer = "";
 	}
 
 	// Safety net: if a reasoning span ever reaches the text stream wrapped in

@@ -1,4 +1,5 @@
 import type { ProviderDefinition } from "../types.ts";
+import type { GeminiWebAuth } from "./auth.ts";
 import { loginGeminiWeb } from "./auth.ts";
 import { GeminiWebClient } from "./client.ts";
 
@@ -10,6 +11,6 @@ export const definition: ProviderDefinition = {
 		{ id: "gemini-3.6-flash", name: "Gemini 3.6 Flash" },
 		{ id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
 	],
-	factory: (credentials) => new GeminiWebClient(credentials as any),
+	factory: (credentials) => new GeminiWebClient(credentials as GeminiWebAuth),
 	loginFn: loginGeminiWeb,
 };

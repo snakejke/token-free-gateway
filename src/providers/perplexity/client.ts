@@ -72,11 +72,27 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 		try {
 			const diag = await page.evaluate(() => {
 				const clean = (t: string) => t.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+				const visibleText = (el: Element | null): string => {
+					if (!el) return "";
+					const walk = (n: Node): string => {
+						if (n.nodeType === 3) return n.textContent ?? "";
+						if (n.nodeType !== 1) return "";
+						const h = n as HTMLElement;
+						if (h.tagName === "BR") return "\n";
+						const cs = getComputedStyle(h);
+						if (cs.display === "none" || cs.visibility === "hidden") return "";
+						const inner = Array.from(n.childNodes).map(walk).join("");
+						return /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6]|TR|SECTION|ARTICLE)$/.test(h.tagName)
+							? `\n${inner}\n`
+							: inner;
+					};
+					return walk(el);
+				};
 				const cnt = (sel: string) => document.querySelectorAll(sel).length;
 				const sample = (sel: string, n = 3) =>
 					Array.from(document.querySelectorAll(sel))
 						.slice(-n)
-						.map((e) => clean((e as HTMLElement).innerText ?? "").slice(0, 120));
+						.map((e) => clean(visibleText(e)).slice(0, 120));
 				return {
 					url: location.href,
 					markdownContent: cnt('div[id^="markdown-content-"]'),
@@ -97,6 +113,22 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 		return this.pollForStableText(async () => {
 			const extracted = await page.evaluate((userPrompt) => {
 				const clean = (t: string) => t.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+				const visibleText = (el: Element | null): string => {
+					if (!el) return "";
+					const walk = (n: Node): string => {
+						if (n.nodeType === 3) return n.textContent ?? "";
+						if (n.nodeType !== 1) return "";
+						const h = n as HTMLElement;
+						if (h.tagName === "BR") return "\n";
+						const cs = getComputedStyle(h);
+						if (cs.display === "none" || cs.visibility === "hidden") return "";
+						const inner = Array.from(n.childNodes).map(walk).join("");
+						return /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6]|TR|SECTION|ARTICLE)$/.test(h.tagName)
+							? `\n${inner}\n`
+							: inner;
+					};
+					return walk(el);
+				};
 
 				const normText = (s: string) =>
 					s
@@ -130,7 +162,7 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 						const els = document.querySelectorAll(sel);
 						for (let i = els.length - 1; i >= 0; i--) {
 							const el = els[i] as HTMLElement;
-							const t = clean(el.innerText ?? "");
+							const t = clean(visibleText(el));
 							if (t.length < 5) continue;
 							if (!heuristic) heuristic = el;
 							if (!canMatch) continue;
@@ -151,7 +183,7 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 					if (proseEls.length > 0) {
 						const parts: string[] = [];
 						for (const el of Array.from(proseEls)) {
-							const t = clean((el as HTMLElement).innerText ?? "");
+							const t = clean(visibleText(el));
 							if (t) parts.push(t);
 						}
 						const deduped = parts.filter((p, i) => i === 0 || p !== parts[i - 1]);
@@ -160,7 +192,7 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 							if (j.length >= 2) return j;
 						}
 					}
-					const t = clean((root as HTMLElement).innerText ?? "");
+					const t = clean(visibleText(root));
 					return t.length >= 2 ? t : null;
 				};
 
@@ -213,7 +245,7 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 						);
 						if (filtered.length > 0) relevant = filtered;
 					}
-					const parts = relevant.map((e) => clean(e.innerText ?? "")).filter((t) => t.length >= 10);
+					const parts = relevant.map((e) => clean(visibleText(e))).filter((t) => t.length >= 10);
 					if (parts.length > 0) push(`testid:${sel}`, parts.join("\n\n"));
 				}
 
@@ -248,7 +280,7 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 							if (filtered.length > 0) relevant = filtered;
 						}
 						const slice = relevant.length > 50 && !lastQuery ? relevant.slice(-50) : relevant;
-						const parts = slice.map((e) => clean(e.innerText ?? "")).filter((t) => t.length >= 5);
+						const parts = slice.map((e) => clean(visibleText(e))).filter((t) => t.length >= 5);
 						const noise = ["Copy", "Share", "Rewrite", "Related", "Sources"];
 						const filteredParts = parts.filter((p) => !noise.some((n) => p === n));
 						if (filteredParts.length > 0)
@@ -275,24 +307,24 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 						);
 						if (filtered.length > 0) relevant = filtered;
 					}
-					const parts = relevant.map((e) => clean(e.innerText ?? "")).filter((t) => t.length >= 10);
+					const parts = relevant.map((e) => clean(visibleText(e))).filter((t) => t.length >= 10);
 					if (parts.length > 0) push(`generic:${sel}`, parts.join("\n\n"));
 				}
 
-				// 5) Brutal fallback: body/main innerText sliced after last query text
+				// 5) Brutal fallback: body/main visibleText sliced after last query text
 				//    This catches layouts where prose selectors changed entirely.
 				try {
-					const bodyText = clean(document.body.innerText ?? "");
+					const bodyText = clean(visibleText(document.body));
 					const mainText = clean(
 						document.querySelector("main")?.textContent
-							? ((document.querySelector("main") as HTMLElement).innerText ?? "")
+							? visibleText(document.querySelector("main"))
 							: "",
 					);
 					const textToSlice = mainText.length > bodyText.length * 0.6 ? mainText : bodyText;
 					if (textToSlice.length > 400) {
 						let sliceIdx = -1;
 						if (lastQuery) {
-							const qText = clean((lastQuery as HTMLElement).innerText ?? "").slice(0, 80);
+							const qText = clean(visibleText(lastQuery)).slice(0, 80);
 							if (qText.length >= 10) sliceIdx = textToSlice.lastIndexOf(qText);
 							if (sliceIdx !== -1) sliceIdx += qText.length;
 						}
@@ -385,16 +417,28 @@ export class PerplexityWebClient extends BaseDomClient<PerplexityWebAuth> {
 					);
 					const extra = await page.evaluate(() => {
 						const clean = (t: string) => t.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+						const visibleText = (el: Element | null): string => {
+							if (!el) return "";
+							const walk = (n: Node): string => {
+								if (n.nodeType === 3) return n.textContent ?? "";
+								if (n.nodeType !== 1) return "";
+								const h = n as HTMLElement;
+								if (h.tagName === "BR") return "\n";
+								const cs = getComputedStyle(h);
+								if (cs.display === "none" || cs.visibility === "hidden") return "";
+								const inner = Array.from(n.childNodes).map(walk).join("");
+								return /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6]|TR|SECTION|ARTICLE)$/.test(h.tagName)
+									? `\n${inner}\n`
+									: inner;
+							};
+							return walk(el);
+						};
 						return {
-							mainInnerTextLen: clean(
-								(document.querySelector("main") as HTMLElement)?.innerText ?? "",
-							).length,
-							bodyInnerTextLen: clean(document.body.innerText ?? "").length,
+							mainTextLen: clean(visibleText(document.querySelector("main"))).length,
+							bodyTextLen: clean(visibleText(document.body)).length,
 							proseCount: document.querySelectorAll('[class*="prose"]').length,
 							markdownCount: document.querySelectorAll('div[id^="markdown-content-"]').length,
-							mainSnippet: clean(
-								(document.querySelector("main") as HTMLElement)?.innerText ?? "",
-							).slice(0, 600),
+							mainSnippet: clean(visibleText(document.querySelector("main"))).slice(0, 600),
 						};
 					});
 					console.warn(`[Perplexity] extra: ${JSON.stringify(extra, null, 2)}`);

@@ -77,14 +77,22 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 			const models = await page.evaluate(async (baseUrl: string) => {
 				// Try to get model list from available endpoints
 				const endpoints = [`${baseUrl}/models`, `${baseUrl}/available_models`];
+				// Self-contained: this callback is serialized into the page.
+				const toModelIds = (arr: unknown[]): string[] =>
+					arr.flatMap((m) => {
+						if (typeof m !== "object" || m === null) return [];
+						const rec = m as Record<string, unknown>;
+						const v = rec.id || rec.name;
+						return typeof v === "string" && v ? [v] : [];
+					});
 				for (const url of endpoints) {
 					try {
 						const res = await fetch(url, { credentials: "include" });
 						if (res.ok) {
-							const data = await res.json();
-							if (Array.isArray(data)) return data.map((m: any) => m.id || m.name);
-							if (data.models && Array.isArray(data.models))
-								return data.models.map((m: any) => m.id || m.name);
+							const data: unknown = await res.json();
+							if (Array.isArray(data)) return toModelIds(data);
+							const models = (data as { models?: unknown } | null)?.models;
+							if (Array.isArray(models)) return toModelIds(models);
 						}
 					} catch {}
 				}
@@ -378,13 +386,29 @@ export class ClaudeWebClient extends BaseApiClient<ClaudeWebAuth> {
 			await new Promise((r) => setTimeout(r, pollIntervalMs));
 			const result = await page.evaluate(() => {
 				const clean = (t: string) => t.replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+				const visibleText = (el: Element | null): string => {
+					if (!el) return "";
+					const walk = (n: Node): string => {
+						if (n.nodeType === 3) return n.textContent ?? "";
+						if (n.nodeType !== 1) return "";
+						const h = n as HTMLElement;
+						if (h.tagName === "BR") return "\n";
+						const cs = getComputedStyle(h);
+						if (cs.display === "none" || cs.visibility === "hidden") return "";
+						const inner = Array.from(n.childNodes).map(walk).join("");
+						return /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6]|TR|SECTION|ARTICLE)$/.test(h.tagName)
+							? `\n${inner}\n`
+							: inner;
+					};
+					return walk(el);
+				};
 				const assistantMessages = document.querySelectorAll(
 					'[data-is-streaming], [class*="response"], [class*="assistant"], [class*="markdown"]',
 				);
 				let text = "";
 				if (assistantMessages.length > 0) {
 					const last = assistantMessages[assistantMessages.length - 1];
-					if (last) text = clean((last as HTMLElement).innerText ?? "");
+					if (last) text = clean(visibleText(last));
 				}
 				const stopBtn = document.querySelector(
 					'button[aria-label*="Stop"], [class*="stop-button"]',

@@ -1,9 +1,4 @@
-import { chromium } from "playwright-core";
-import {
-	getChromeWebSocketUrl,
-	getDefaultCdpUrl,
-	getHeadersWithAuth,
-} from "../../browser/cdp-helpers.ts";
+import { connectDebugChrome } from "../shared/cdp-login.ts";
 
 export interface DeepSeekWebCredentials {
 	cookie: string;
@@ -15,24 +10,7 @@ export async function loginDeepseekWeb(params: {
 	onProgress: (msg: string) => void;
 	openUrl: (url: string) => Promise<boolean>;
 }): Promise<DeepSeekWebCredentials> {
-	const cdpUrl = getDefaultCdpUrl();
-	params.onProgress("Connecting to Chrome debug port...");
-
-	let wsUrl: string | null = null;
-	for (let i = 0; i < 10; i++) {
-		wsUrl = await getChromeWebSocketUrl(cdpUrl, 2000);
-		if (wsUrl) break;
-		await new Promise((r) => setTimeout(r, 500));
-	}
-	if (!wsUrl) {
-		throw new Error(`Failed to resolve Chrome WebSocket URL from ${cdpUrl} after retries.`);
-	}
-
-	params.onProgress("Connecting to browser...");
-	const browser = await chromium.connectOverCDP(wsUrl, {
-		headers: getHeadersWithAuth(wsUrl),
-	});
-	const context = browser.contexts()[0] || (await browser.newContext());
+	const context = await connectDebugChrome(params.onProgress, { newContextIfMissing: true });
 
 	const existingPages = context.pages();
 	let page = existingPages.find(

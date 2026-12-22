@@ -1,9 +1,4 @@
-import { chromium } from "playwright-core";
-import {
-	getChromeWebSocketUrl,
-	getDefaultCdpUrl,
-	getHeadersWithAuth,
-} from "../../browser/cdp-helpers.ts";
+import { connectDebugChrome } from "../shared/cdp-login.ts";
 
 export interface QwenWebAuth {
 	sessionToken: string;
@@ -15,31 +10,7 @@ export async function loginQwenWeb(params: {
 	onProgress: (msg: string) => void;
 	openUrl: (url: string) => Promise<boolean>;
 }): Promise<QwenWebAuth> {
-	const cdpUrl = getDefaultCdpUrl();
-	params.onProgress("Connecting to Chrome debug port...");
-
-	let wsUrl: string | null = null;
-	for (let i = 0; i < 10; i++) {
-		wsUrl = await getChromeWebSocketUrl(cdpUrl, 2000);
-		if (wsUrl) {
-			break;
-		}
-		await new Promise((r) => setTimeout(r, 500));
-	}
-
-	if (!wsUrl) {
-		throw new Error(`Failed to resolve Chrome WebSocket URL from ${cdpUrl} after retries.`);
-	}
-
-	params.onProgress("Connecting to browser...");
-	const browser = await chromium.connectOverCDP(wsUrl, {
-		headers: getHeadersWithAuth(wsUrl),
-		timeout: 60_000,
-	});
-	const context = browser.contexts()[0];
-	if (!context) {
-		throw new Error("No browser context available");
-	}
+	const context = await connectDebugChrome(params.onProgress, { connectTimeoutMs: 60_000 });
 	// Reuse an existing chat.qwen.ai tab instead of navigating pages()[0]
 	// (which hijacks whatever tab happens to be first and creates duplicates).
 	const existingPage = context.pages().find((p) => p.url().includes("chat.qwen.ai"));

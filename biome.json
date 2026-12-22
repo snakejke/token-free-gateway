@@ -27,8 +27,11 @@
 			"style": {
 				"noNonNullAssertion": "off"
 			},
+			"performance": {
+				"useDomNodeTextContent": "error"
+			},
 			"suspicious": {
-				"noExplicitAny": "warn"
+				"noExplicitAny": "error"
 			}
 		}
 	},

@@ -80,7 +80,7 @@ function formatMessage(msg: ChatMessage): string | null {
 
 		// Legacy OpenAI "function" role → treat same as "tool"
 		default: {
-			const legacy = msg as any;
+			const legacy = msg as { role?: string; name?: string; content?: unknown };
 			if (legacy.role === "function" && typeof legacy.content === "string") {
 				return formatToolResult({
 					role: "tool",
@@ -145,7 +145,8 @@ export function buildPromptFromMessages(
 
 	// When the last message contains tool results, add a continuation hint
 	const lastMsg = messages[messages.length - 1];
-	const endsWithToolResult = lastMsg?.role === "tool" || (lastMsg as any)?.role === "function";
+	const endsWithToolResult =
+		lastMsg?.role === "tool" || (lastMsg as { role?: string } | undefined)?.role === "function";
 	if (endsWithToolResult) {
 		parts.push(
 			lang === "cn"

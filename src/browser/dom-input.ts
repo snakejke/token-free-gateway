@@ -75,6 +75,6 @@ async function pasted(
 ): Promise<boolean> {
 	const actual = inputHandle
 		? await inputHandle.innerText().catch(() => "")
-		: await page.evaluate(() => (document.activeElement as HTMLElement)?.innerText ?? "");
+		: await page.evaluate(() => (document.activeElement as HTMLElement)?.textContent ?? "");
 	return actual.trim().length >= Math.min(text.length * 0.5, 20);
 }

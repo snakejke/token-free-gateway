@@ -184,7 +184,7 @@ describe("buildPromptFromMessages", () => {
 	test("handles legacy function role", () => {
 		const messages: ChatMessage[] = [
 			{ role: "user", content: "Hi" },
-			{ role: "function", name: "exec", content: "done" } as any,
+			{ role: "function", name: "exec", content: "done" } as unknown as ChatMessage,
 		];
 		const { prompt } = buildPromptFromMessages(messages);
 		expect(prompt).toContain("<tool_result");

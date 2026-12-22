@@ -1,10 +1,4 @@
-import { chromium } from "playwright-core";
-import {
-	getChromeWebSocketUrl,
-	getDefaultCdpUrl,
-	getHeadersWithAuth,
-} from "../../browser/cdp-helpers.ts";
-import { reuseExistingTab } from "../shared/tab-reuse.ts";
+import { connectDebugChrome, cookieHeader, openProviderTab } from "../shared/cdp-login.ts";
 
 export interface CopilotWebAuth {
 	cookie: string;
@@ -16,46 +10,16 @@ export async function loginCopilotWeb(params: {
 	openUrl: (url: string) => Promise<boolean>;
 }): Promise<CopilotWebAuth> {
 	const onProgress = params.onProgress;
-	const cdpUrl = getDefaultCdpUrl();
-	onProgress(`Connecting to Chrome at ${cdpUrl}...`);
-
-	let wsUrl: string | null = null;
-	for (let i = 0; i < 10; i++) {
-		wsUrl = await getChromeWebSocketUrl(cdpUrl, 2000);
-		if (wsUrl) break;
-		await new Promise((r) => setTimeout(r, 500));
-	}
-	if (!wsUrl) {
-		throw new Error(
-			`Failed to connect to Chrome at ${cdpUrl}. Make sure Chrome is running in debug mode.`,
-		);
-	}
-
-	onProgress("Connecting to browser...");
-	const browser = await chromium.connectOverCDP(wsUrl, {
-		headers: getHeadersWithAuth(wsUrl),
+	const context = await connectDebugChrome(onProgress);
+	const { page, userAgent } = await openProviderTab(context, {
+		hosts: ["copilot.com", "copilot.microsoft.com"],
+		startUrl: "https://copilot.com/",
+		gotoOptions: { waitUntil: "domcontentloaded" },
+		gotoUnlessIncludes: "copilot.com",
+		navigatingMessage: "Navigating to Copilot...",
+		onProgress: onProgress,
 	});
-	const context = browser.contexts()[0];
-	if (!context) throw new Error("No browser context available");
 
-	// Reuse the Copilot tab opened at Chrome startup (closing any leftover
-	// duplicate tabs) instead of grabbing pages()[0] — which hijacks whatever
-	// tab happens to be first and creates a second, duplicate tab.
-	//
-	// Both hosts are listed: copilot.microsoft.com is the legacy host, which
-	// now client-side redirects into the new copilot.com app. Matching only the
-	// legacy host left the startup tab unmatched and spawned duplicates every
-	// time this flow ran. reuseExistingTab() also closes legacy duplicates.
-	const page =
-		(await reuseExistingTab(context, ["copilot.com", "copilot.microsoft.com"])) ??
-		(await context.newPage());
-
-	if (!page.url().includes("copilot.com")) {
-		params.onProgress("Navigating to Copilot...");
-		await page.goto("https://copilot.com/", { waitUntil: "domcontentloaded" });
-	}
-
-	const userAgent = await page.evaluate(() => navigator.userAgent);
 	onProgress("Please sign in to Copilot in the browser window...");
 	onProgress("Waiting for authentication...");
 
@@ -119,7 +83,7 @@ export async function loginCopilotWeb(params: {
 				resolved = true;
 				clearTimeout(timeout);
 				clearInterval(interval);
-				const cookieString = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+				const cookieString = cookieHeader(cookies);
 				onProgress("Login detected, capturing cookies...");
 				onProgress("Authentication captured successfully.");
 				resolve({ cookie: cookieString, userAgent });

@@ -1,4 +1,5 @@
 import type { ProviderDefinition } from "../types.ts";
+import type { GlmIntlWebAuth } from "./auth.ts";
 import { loginGlmIntlWeb } from "./auth.ts";
 import { GlmIntlWebClient } from "./client.ts";
 
@@ -11,6 +12,6 @@ export const definition: ProviderDefinition = {
 		{ id: "glm-5.2-intl", name: "GLM-5.2 (Intl)" },
 		{ id: "glm-5-turbo-intl", name: "GLM-5-Turbo (Intl)" },
 	],
-	factory: (credentials) => new GlmIntlWebClient(credentials as any),
+	factory: (credentials) => new GlmIntlWebClient(credentials as GlmIntlWebAuth),
 	loginFn: loginGlmIntlWeb,
 };

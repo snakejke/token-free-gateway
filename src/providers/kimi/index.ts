@@ -1,4 +1,5 @@
 import type { ProviderDefinition } from "../types.ts";
+import type { KimiWebAuth } from "./auth.ts";
 import { loginKimiWeb } from "./auth.ts";
 import { KimiWebClient } from "./client.ts";
 
@@ -10,6 +11,6 @@ export const definition: ProviderDefinition = {
 		{ id: "k3", name: "Kimi K3" },
 		{ id: "k3-stream", name: "Kimi K3 Stream" },
 	],
-	factory: (credentials) => new KimiWebClient(credentials as any),
+	factory: (credentials) => new KimiWebClient(credentials as KimiWebAuth),
 	loginFn: loginKimiWeb,
 };

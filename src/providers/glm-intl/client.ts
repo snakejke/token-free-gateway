@@ -177,6 +177,22 @@ export class GlmIntlWebClient extends BaseDomClient<GlmIntlWebAuth> {
 		const raw = await this.pollForStableText(
 			async () => {
 				return page.evaluate(() => {
+					const visibleText = (el: Element | null): string => {
+						if (!el) return "";
+						const walk = (n: Node): string => {
+							if (n.nodeType === 3) return n.textContent ?? "";
+							if (n.nodeType !== 1) return "";
+							const h = n as HTMLElement;
+							if (h.tagName === "BR") return "\n";
+							const cs = getComputedStyle(h);
+							if (cs.display === "none" || cs.visibility === "hidden") return "";
+							const inner = Array.from(n.childNodes).map(walk).join("");
+							return /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6]|TR|SECTION|ARTICLE)$/.test(h.tagName)
+								? `\n${inner}\n`
+								: inner;
+						};
+						return walk(el);
+					};
 					const selectors = [
 						".chat-assistant",
 						".assistant-message",
@@ -194,7 +210,7 @@ export class GlmIntlWebClient extends BaseDomClient<GlmIntlWebAuth> {
 						}
 					}
 					if (!latest) return "";
-					const text = (latest.innerText ?? "").trim();
+					const text = visibleText(latest).trim();
 					if (!text) return "";
 					const lower = text
 						.toLowerCase()

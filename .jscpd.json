@@ -1,5 +1,5 @@
 {
-  "threshold": 11,
+  "threshold": 5,
   "minLines": 10,
   "minTokens": 50,
   "ignore": [

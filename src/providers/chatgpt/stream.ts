@@ -1,3 +1,4 @@
+import { forEachSseLine } from "../shared/stream-helpers.ts";
 import type { StreamResult } from "../types.ts";
 
 // Tokens that should be ignored (end-of-thinking markers etc.)
@@ -52,9 +53,6 @@ export async function parseChatGPTStream(
 	onDelta?: (delta: string) => void,
 	onMeta?: (meta: { conversationId?: string; parentMessageId?: string }) => void,
 ): Promise<StreamResult> {
-	const reader = body.getReader();
-	const decoder = new TextDecoder();
-	let buffer = "";
 	let accumulatedContent = "";
 	let text = "";
 	let thinkingText = "";
@@ -357,28 +355,7 @@ export async function parseChatGPTStream(
 		}
 	};
 
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) {
-				if (buffer.trim()) {
-					processLine(buffer.trim());
-				}
-				break;
-			}
-
-			const chunk = decoder.decode(value, { stream: true });
-			const combined = buffer + chunk;
-			const parts = combined.split("\n");
-			buffer = parts.pop() || "";
-
-			for (const part of parts) {
-				processLine(part.trim());
-			}
-		}
-	} finally {
-		reader.releaseLock();
-	}
+	await forEachSseLine(body, processLine);
 
 	// Flush any remaining tag-buffered content
 	if (tagBuffer) {

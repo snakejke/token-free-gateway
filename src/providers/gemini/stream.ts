@@ -1,3 +1,4 @@
+import { forEachSseLine } from "../shared/stream-helpers.ts";
 import type { StreamResult } from "../types.ts";
 
 function splitThinkingFromText(raw: string): { text: string; thinkingText: string } {
@@ -33,26 +34,9 @@ export async function parseGeminiStream(
 	body: ReadableStream<Uint8Array>,
 	onDelta?: (delta: string) => void,
 ): Promise<StreamResult> {
-	const reader = body.getReader();
-	const decoder = new TextDecoder();
-	let buffer = "";
 	let raw = "";
 
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) {
-				if (buffer.trim()) processLine(buffer.trim());
-				break;
-			}
-			buffer += decoder.decode(value, { stream: true });
-			const parts = buffer.split("\n");
-			buffer = parts.pop() || "";
-			for (const part of parts) processLine(part.trim());
-		}
-	} finally {
-		reader.releaseLock();
-	}
+	await forEachSseLine(body, processLine);
 
 	function processLine(line: string) {
 		if (!line.startsWith("data:")) return;

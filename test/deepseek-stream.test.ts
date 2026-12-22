@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { handleChatCompletions } from "../src/openai/chat-completions.ts";
 import type { ChatCompletionRequest, ChatCompletionResponse } from "../src/openai/types.ts";
 import { parseDeepSeekStream } from "../src/providers/deepseek/stream.ts";
+import type { WebProviderClient } from "../src/providers/types.ts";
 
 function streamFromEvents(events: string[]): ReadableStream<Uint8Array> {
 	const encoder = new TextEncoder();
@@ -184,7 +185,7 @@ describe("merged deepseek model through chat completions", () => {
 			messages: [{ role: "user", content: "Hi" }],
 		};
 
-		const res = await handleChatCompletions(body, client as any);
+		const res = await handleChatCompletions(body, client as unknown as WebProviderClient);
 		expect(res.status).toBe(200);
 
 		const json = (await res.json()) as ChatCompletionResponse;
@@ -200,7 +201,7 @@ describe("merged deepseek model through chat completions", () => {
 			stream: true,
 		};
 
-		const res = await handleChatCompletions(body, client as any);
+		const res = await handleChatCompletions(body, client as unknown as WebProviderClient);
 		expect(res.status).toBe(200);
 
 		const sse = await res.text();

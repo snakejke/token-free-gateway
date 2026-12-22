@@ -3,25 +3,41 @@
  * Handles multiple Claude response formats including thinking blocks.
  */
 
+import { forEachSseLine } from "../shared/stream-helpers.ts";
 import type { StreamResult } from "../types.ts";
 
-function extractDelta(data: any): string | undefined {
-	if (data.type === "content_block_delta" && typeof data.delta?.text === "string") {
-		return data.delta.text;
+/** Wire shape of one Claude SSE event (fields we read; the rest is ignored). */
+interface ClaudeSsePayload {
+	type?: unknown;
+	delta?: { text?: unknown } | string | null;
+	text?: unknown;
+	content?: unknown;
+	content_block?: { type?: unknown } | null;
+	choices?: Array<{ delta?: { content?: unknown } | null } | null> | null;
+}
+
+function extractDelta(data: ClaudeSsePayload): string | undefined {
+	const delta = data.delta;
+	if (
+		data.type === "content_block_delta" &&
+		typeof delta === "object" &&
+		delta !== null &&
+		typeof delta.text === "string"
+	) {
+		return delta.text;
 	}
 	if (typeof data.text === "string") return data.text;
 	if (typeof data.content === "string") return data.content;
-	if (typeof data.delta === "string") return data.delta;
-	if (typeof data.choices?.[0]?.delta?.content === "string") {
-		return data.choices[0].delta.content;
-	}
+	if (typeof delta === "string") return delta;
+	const choiceContent = data.choices?.[0]?.delta?.content;
+	if (typeof choiceContent === "string") return choiceContent;
 	return undefined;
 }
 
-function parseSseData(dataStr: string): any | null {
+function parseSseData(dataStr: string): ClaudeSsePayload | null {
 	if (!dataStr || dataStr === "[DONE]") return null;
 	try {
-		return JSON.parse(dataStr);
+		return JSON.parse(dataStr) as ClaudeSsePayload;
 	} catch {
 		return null;
 	}
@@ -73,30 +89,9 @@ export async function parseClaudeStream(
 	body: ReadableStream<Uint8Array>,
 	onDelta?: (delta: string) => void,
 ): Promise<StreamResult> {
-	const reader = body.getReader();
-	const decoder = new TextDecoder();
 	const acc = new Accumulator();
-	let buffer = "";
 
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) {
-				if (buffer.trim()) acc.processLine(buffer.trim(), onDelta);
-				break;
-			}
-			const chunk = decoder.decode(value, { stream: true });
-			const combined = buffer + chunk;
-			const parts = combined.split("\n");
-			buffer = parts.pop() || "";
-			for (const part of parts) {
-				const trimmed = part.trim();
-				if (trimmed) acc.processLine(trimmed, onDelta);
-			}
-		}
-	} finally {
-		reader.releaseLock();
-	}
+	await forEachSseLine(body, (line) => acc.processLine(line, onDelta));
 
 	const stripped = stripInlineThinkTags(acc.text);
 	return {

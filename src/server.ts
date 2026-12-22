@@ -2,6 +2,7 @@ import { authenticate } from "./auth.ts";
 import { BrowserManager } from "./browser/manager.ts";
 import { loadConfig } from "./config.ts";
 import { handleChatCompletions, setRouteTimeoutSec } from "./openai/chat-completions.ts";
+import type { ChatCompletionRequest } from "./openai/types.ts";
 import { listAuthorizedProviders } from "./providers/auth-store.ts";
 import type { ClaudeWebClient } from "./providers/claude/client.ts";
 import {
@@ -95,7 +96,7 @@ async function handleHealthRoute(): Promise<Response> {
 }
 
 async function handleChatCompletionsRoute(req: Request): Promise<Response> {
-	let body: any;
+	let body: unknown;
 	try {
 		body = await req.json();
 	} catch {
@@ -105,12 +106,16 @@ async function handleChatCompletionsRoute(req: Request): Promise<Response> {
 		);
 	}
 
-	const provider = await getClientForModel(body.model || "");
+	const modelId =
+		typeof body === "object" && body !== null && "model" in body && typeof body.model === "string"
+			? body.model
+			: "";
+	const provider = await getClientForModel(modelId);
 	if (!provider) {
 		return Response.json(
 			{
 				error: {
-					message: `No authorized provider found for model "${body.model || ""}". Run 'token-free-gateway webauth' to authorize providers.`,
+					message: `No authorized provider found for model "${modelId}". Run 'token-free-gateway webauth' to authorize providers.`,
 					type: "invalid_request_error",
 				},
 			},
@@ -118,7 +123,7 @@ async function handleChatCompletionsRoute(req: Request): Promise<Response> {
 		);
 	}
 
-	return handleChatCompletions(body, provider);
+	return handleChatCompletions(body as ChatCompletionRequest, provider);
 }
 
 async function handleModelsRoute(): Promise<Response> {

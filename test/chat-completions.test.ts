@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatCompletionRequest, ChatCompletionResponse } from "../src/openai/types.ts";
 import { parseClaudeStream } from "../src/providers/claude/stream.ts";
+import type { WebProviderClient } from "../src/providers/types.ts";
 
 function createMockClient(responseText: string) {
 	return {
@@ -31,7 +32,7 @@ describe("chat completions handler (unit)", () => {
 		const client = createMockClient("Hello");
 
 		const body: ChatCompletionRequest = { model: "test", messages: [] };
-		const res = await handleChatCompletions(body, client as any);
+		const res = await handleChatCompletions(body, client as unknown as WebProviderClient);
 		expect(res.status).toBe(400);
 
 		const json = (await res.json()) as { error: { message: string } };
@@ -45,7 +46,7 @@ describe("chat completions handler (unit)", () => {
 		const body = {
 			messages: [{ role: "user", content: "Hi" }],
 		} as unknown as ChatCompletionRequest;
-		const res = await handleChatCompletions(body, client as any);
+		const res = await handleChatCompletions(body, client as unknown as WebProviderClient);
 		expect(res.status).toBe(400);
 
 		const json = (await res.json()) as { error: { message: string } };
@@ -63,7 +64,7 @@ describe("chat completions response format", () => {
 			messages: [{ role: "user", content: "Hi" }],
 		};
 
-		const res = await handleChatCompletions(body, mockClient as any);
+		const res = await handleChatCompletions(body, mockClient as unknown as WebProviderClient);
 		expect(res.status).toBe(200);
 
 		const json = (await res.json()) as ChatCompletionResponse;
@@ -88,7 +89,7 @@ describe("chat completions response format", () => {
 			stream: true,
 		};
 
-		const res = await handleChatCompletions(body, mockClient as any);
+		const res = await handleChatCompletions(body, mockClient as unknown as WebProviderClient);
 		expect(res.status).toBe(200);
 		expect(res.headers.get("Content-Type")).toContain("text/event-stream");
 
@@ -118,7 +119,7 @@ describe("chat completions response format", () => {
 			],
 		};
 
-		const res = await handleChatCompletions(body, mockClient as any);
+		const res = await handleChatCompletions(body, mockClient as unknown as WebProviderClient);
 		expect(res.status).toBe(200);
 
 		const json = (await res.json()) as ChatCompletionResponse;
@@ -157,7 +158,7 @@ describe("chat completions response format", () => {
 			],
 		};
 
-		const res = await handleChatCompletions(body, mockClient as any);
+		const res = await handleChatCompletions(body, mockClient as unknown as WebProviderClient);
 		expect(res.status).toBe(200);
 
 		const json = (await res.json()) as ChatCompletionResponse;

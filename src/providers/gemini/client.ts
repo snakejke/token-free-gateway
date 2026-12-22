@@ -445,7 +445,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 				if (!editor) return false;
 				const text =
 					(editor as HTMLTextAreaElement).value ??
-					(editor as HTMLElement).innerText ??
+					(editor as HTMLElement).textContent ??
 					editor.textContent ??
 					"";
 				return text.includes(needle);
@@ -511,7 +511,7 @@ export class GeminiWebClient extends BaseDomClient<GeminiWebAuth> {
 				throwIfAborted();
 				attached = await page.evaluate(
 					(needles: string[]) => {
-						const bodyText = document.body.innerText;
+						const bodyText = document.body.textContent ?? "";
 						if (needles.some((n) => n && bodyText.includes(n))) return true;
 						// Chip close buttons read e.g. "close AGENTS" (stem only, no
 						// extension) — match against the stem too.
