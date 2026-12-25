@@ -1,25 +1,46 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../config.ts";
 
-/** All web AI provider login pages to open at startup */
-const PROVIDER_URLS = [
-	"https://claude.ai/new",
-	"https://chatgpt.com",
-	"https://chat.deepseek.com/",
-	"https://www.dola.com/chat/",
-	"https://chat.qwen.ai",
-	"https://www.qianwen.com",
-	"https://kimi.ai",
-	"https://gemini.google.com/app",
+/** Web AI provider login pages opened at startup, keyed by provider id (`*-web`). */
+export const PROVIDER_TABS: ReadonlyArray<{ provider: string; url: string }> = [
+	{ provider: "claude-web", url: "https://claude.ai/new" },
+	{ provider: "chatgpt-web", url: "https://chatgpt.com" },
+	{ provider: "deepseek-web", url: "https://chat.deepseek.com/" },
+	{ provider: "dola-web", url: "https://www.dola.com/chat/" },
+	{ provider: "qwen-web", url: "https://chat.qwen.ai" },
+	{ provider: "qwen-cn-web", url: "https://www.qianwen.com" },
+	{ provider: "kimi-web", url: "https://kimi.ai" },
+	{ provider: "gemini-web", url: "https://gemini.google.com/app" },
 	// Copilot's chat moved to copilot.com; copilot.microsoft.com now just
 	// client-side redirects there, so open the new host directly.
-	"https://copilot.com/",
-	"https://chatglm.cn",
-	"https://chat.z.ai/",
-	"https://www.perplexity.ai",
-	"https://aistudio.xiaomimimo.com",
+	{ provider: "copilot-web", url: "https://copilot.com/" },
+	{ provider: "glm-web", url: "https://chatglm.cn" },
+	{ provider: "glm-intl-web", url: "https://chat.z.ai/" },
+	{ provider: "perplexity-web", url: "https://www.perplexity.ai" },
+	{ provider: "xiaomimo-web", url: "https://aistudio.xiaomimimo.com" },
 ];
+
+const PROVIDER_URLS = PROVIDER_TABS.map((tab) => tab.url);
+
+/**
+ * URLs for `chrome start`: when `providers` is a non-empty filter, only the
+ * selected providers' tabs open (case-insensitive, order follows
+ * PROVIDER_TABS); empty/undefined keeps the legacy all-tabs behaviour.
+ */
+export function selectChromeProviderUrls(providers: string[] | undefined): string[] {
+	if (!providers || providers.length === 0) {
+		return [...PROVIDER_URLS];
+	}
+	const wanted = new Set(
+		providers.map((provider) => provider.trim().toLowerCase()).filter(Boolean),
+	);
+	if (wanted.size === 0) {
+		return [...PROVIDER_URLS];
+	}
+	return PROVIDER_TABS.filter((tab) => wanted.has(tab.provider)).map((tab) => tab.url);
+}
 
 const CDP_PORT = 9222;
 
@@ -118,6 +139,14 @@ export async function startChrome() {
 	}
 
 	const userDataDir = getUserDataDir();
+	const chromeProviders = loadConfig().chromeProviders;
+	const providerUrls = selectChromeProviderUrls(chromeProviders);
+	if (chromeProviders.length > 0 && providerUrls.length === 0) {
+		console.error(
+			`✗ chromeProviders matched no known provider: ${chromeProviders.join(", ")}\n` +
+				`  Known ids: ${PROVIDER_TABS.map((tab) => tab.provider).join(", ")}`,
+		);
+	}
 
 	console.log("==========================================");
 	console.log("  Token-Free Gateway — Chrome Debug Mode");
@@ -125,6 +154,11 @@ export async function startChrome() {
 	console.log(`  Chrome  : ${chromePath}`);
 	console.log(`  Profile : ${userDataDir}`);
 	console.log(`  CDP     : http://127.0.0.1:${CDP_PORT}`);
+	console.log(
+		`  Tabs    : ${providerUrls.length} provider page(s)${
+			chromeProviders.length > 0 ? ` (filter: ${chromeProviders.join(", ")})` : " (all providers)"
+		}`,
+	);
 	console.log("");
 
 	const flags = [
@@ -137,7 +171,7 @@ export async function startChrome() {
 		"--disable-translate",
 		"--disable-features=TranslateUI",
 		"--remote-allow-origins=*",
-		...PROVIDER_URLS,
+		...providerUrls,
 	];
 
 	const proc = Bun.spawn({
@@ -164,7 +198,7 @@ export async function startChrome() {
 	console.log("  Next steps:");
 	console.log("==========================================");
 	console.log("  1. Log in to each provider in the browser tabs");
-	console.log("     (all provider pages have been opened automatically)");
+	console.log(`     (${providerUrls.length} provider page(s) have been opened automatically)`);
 	console.log("  2. Run: token-free-gateway webauth");
 	console.log("  3. Run: token-free-gateway start");
 	console.log("");

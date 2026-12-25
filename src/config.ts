@@ -15,6 +15,11 @@ export interface GatewayConfig {
 	chatgptThinkModel: string;
 	/** Gemini thinking level applied per request: "high" forces High in the picker. */
 	geminiThinkingLevel: "high" | "default";
+	/**
+	 * Provider ids (`claude-web`, `deepseek-web`, ...) whose login tabs
+	 * `chrome start` opens. Empty -> open every provider tab (legacy behaviour).
+	 */
+	chromeProviders: string[];
 }
 
 interface ConfigFile {
@@ -24,6 +29,7 @@ interface ConfigFile {
 	requestTimeoutSec?: number;
 	chatgptThinkModel?: string;
 	geminiThinkingLevel?: string;
+	chromeProviders?: string[];
 }
 
 const DEFAULTS: Required<ConfigFile> = {
@@ -33,7 +39,28 @@ const DEFAULTS: Required<ConfigFile> = {
 	requestTimeoutSec: 300,
 	chatgptThinkModel: "",
 	geminiThinkingLevel: "default",
+	chromeProviders: [],
 };
+
+/**
+ * Resolve the chrome tab filter: TFG_CHROME_PROVIDERS (comma-separated,
+ * even when empty) wins over the config file array; anything else -> [].
+ */
+export function parseChromeProviders(envValue: string | undefined, fileValue: unknown): string[] {
+	if (envValue !== undefined) {
+		return envValue
+			.split(",")
+			.map((value) => value.trim())
+			.filter(Boolean);
+	}
+	if (Array.isArray(fileValue)) {
+		return fileValue
+			.filter((value): value is string => typeof value === "string")
+			.map((value) => value.trim())
+			.filter(Boolean);
+	}
+	return [];
+}
 
 export const CONFIG_FILE_PATH = join(homedir(), ".token-free-gateway", "config.json");
 
@@ -112,5 +139,6 @@ export function loadConfig(): GatewayConfig {
 					: file.geminiThinkingLevel === "high"
 						? "high"
 						: "default",
+		chromeProviders: parseChromeProviders(process.env.TFG_CHROME_PROVIDERS, file.chromeProviders),
 	};
 }
